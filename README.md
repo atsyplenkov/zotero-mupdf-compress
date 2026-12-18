@@ -173,9 +173,15 @@ presence is never used as proof that a session is abandoned.
 Windows 10 remains a compatibility target, not a tested operating system. The
 Node tests replace Gecko's js-ctypes binding with a separately compiled test
 host; they do not test the real Gecko binding. That host is not included in the
-XPI, and lock tests use the production helper extracted from the candidate. A
-successful Windows native/adapter run would not be a Zotero integration test;
-no Windows or Zotero result is claimed before a successful run is available.
+XPI, and lock tests use the production helper extracted from the candidate.
+
+After uploading the candidate, the workflow launches Zotero 10.0.11 headlessly
+with that XPI and a separate test driver in a disposable profile. It runs the
+Compress and Revert queues on a synthetic stored PDF and checks the restored
+SHA-256. Inspect `windows-zotero-diagnostics` for startup snapshots, queue
+messages and debug logs, including on failure. Check the smoke step itself:
+the candidate artifact can exist even if integration fails. The runner uses
+Windows Server 2022, not Windows 11.
 The issue #34 source patch remains required before release.
 
 ### Stable releases
