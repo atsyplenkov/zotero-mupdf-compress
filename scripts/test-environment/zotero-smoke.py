@@ -19,6 +19,7 @@ extensions.mkdir(parents=True)
 data = root / "data"
 data.mkdir()
 prefs = {
+    "extensions.mupdf-compress.testMode": True,
     "extensions.zotero.useDataDir": True,
     "extensions.zotero.dataDir": str(data),
     "extensions.zotero.debug.store": True,
