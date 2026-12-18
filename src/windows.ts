@@ -260,7 +260,7 @@ export async function copyWindowsPrivateFile(source: string, destination: string
         if (!write(output, buffer, received.value, written.address(), null) || written.value !== received.value) {
           fail("backup");
         }
-        await new Promise<void>((resolve) => { Zotero.setTimeout(resolve, 0); });
+        await Zotero.Promise.delay(0);
       }
     } finally {
       if (output) close(output);

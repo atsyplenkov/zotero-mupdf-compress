@@ -98,7 +98,7 @@ test("Windows private backup creation applies its ACL before document bytes are 
     configurable: true, value: { importESModule: () => ({ ctypes: host.ctypes }) },
   });
   Object.defineProperty(globalThis, "Zotero", {
-    configurable: true, value: { setTimeout: (callback: () => void) => queueMicrotask(callback) },
+    configurable: true, value: { Promise: { delay: () => Promise.resolve() } },
   });
   try {
     await copyPrivateFile(source, output);
