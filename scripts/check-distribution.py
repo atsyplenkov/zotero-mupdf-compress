@@ -127,7 +127,7 @@ def main() -> int:
             "manifest update_url is not the GitHub releases update manifest",
         )
         require(zotero.get("strict_min_version") == "10.0", "manifest must require Zotero 10")
-        require(zotero.get("strict_max_version") == "10.*", "manifest must be limited to Zotero 10")
+        require(zotero.get("strict_max_version") == "11.*", "manifest must be limited to Zotero 11")
         require(UPDATE_JSON.is_file(), f"Missing {UPDATE_JSON}")
         if UPDATE_JSON.is_file():
             published = json.loads(UPDATE_JSON.read_text(encoding="utf-8"))

@@ -192,15 +192,15 @@ class DistributionTests(unittest.TestCase):
         self.assertEqual(result, 1, output)
         self.assertIn("Windows build record digest mismatch", output)
 
-    def test_rejects_compatibility_beyond_zotero_10(self):
+    def test_rejects_compatibility_beyond_zotero_11(self):
         manifest = json.loads(self.files["manifest.json"])
-        manifest["applications"]["zotero"]["strict_max_version"] = "11.*"
+        manifest["applications"]["zotero"]["strict_max_version"] = "12.*"
         self.files["manifest.json"] = json.dumps(manifest).encode()
         entries = self.update["addons"]["mupdf-compress@atsyplenkov.github.io"]["updates"]
-        entries[0]["applications"]["zotero"]["strict_max_version"] = "11.*"
+        entries[0]["applications"]["zotero"]["strict_max_version"] = "12.*"
         result, output = self.check()
         self.assertEqual(result, 1, output)
-        self.assertIn("limited to Zotero 10", output)
+        self.assertIn("limited to Zotero 11", output)
 
     def test_rejects_pre_zotero_10_compatibility_even_when_feed_matches(self):
         manifest = json.loads(self.files["manifest.json"])

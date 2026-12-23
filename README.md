@@ -3,7 +3,7 @@
 [![License: AGPL-3.0-or-later](https://img.shields.io/badge/license-AGPL--3.0--or--later-blue)](LICENSE)
 [![Latest release](https://img.shields.io/github/v/release/atsyplenkov/zotero-mupdf-compress)](https://github.com/atsyplenkov/zotero-mupdf-compress/releases/latest)
 [![Total downloads](https://img.shields.io/github/downloads/atsyplenkov/zotero-mupdf-compress/total)](https://github.com/atsyplenkov/zotero-mupdf-compress/releases)
-[![Works with Zotero 10](https://img.shields.io/badge/Works_with-Zotero_10-CC2936?logo=zotero)](https://www.zotero.org/)
+[![Zotero 10 and 11](https://img.shields.io/badge/Zotero-10_and_11-CC2936?logo=zotero)](https://www.zotero.org/)
 
 MuPDF Compress is a [Zotero](https://www.zotero.org/) extension for reducing the
 size of PDF attachments directly from your library. It uses a bundled
@@ -41,9 +41,7 @@ the PDF; some files cannot be made smaller.
 > systems are not supported by these candidates. Stable publication is blocked
 > until the complete four-platform package is available.
 >
-> The manifest and update metadata allow **Zotero 10.x** only. Earlier
-> host-built versions were tested with Zotero 10.0.6; native candidate checks
-> do **not** constitute testing this build inside Zotero. See the
+> The manifest and update metadata allow **Zotero 10.x and 11.x**. See the
 > [native build record](addon/BUILD-RECORD.md) for measured requirements.
 
 1. For a development candidate, download the artifact from a successful
@@ -175,8 +173,8 @@ Node tests replace Gecko's js-ctypes binding with a separately compiled test
 host; they do not test the real Gecko binding. That host is not included in the
 XPI, and lock tests use the production helper extracted from the candidate.
 
-After uploading the candidate, the workflow launches Zotero 10.0.11 headlessly
-with that XPI and a separate test driver in a disposable profile. It runs the
+After uploading the candidate, the workflow launches Zotero 11.0 and 10.0.11
+headlessly with that XPI and a separate test driver in fresh profiles. It runs the
 Compress and Revert queues on a synthetic stored PDF and checks the restored
 SHA-256. Inspect `windows-zotero-diagnostics` for startup snapshots, queue
 messages and debug logs, including on failure. Check the smoke step itself:

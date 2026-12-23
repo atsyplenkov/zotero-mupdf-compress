@@ -70,25 +70,32 @@ jobs:
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
-      - name: Run Compress and Revert in Zotero 10
-        timeout-minutes: 8
+      - name: Run Compress and Revert in Zotero 10 and 11
+        timeout-minutes: 16
         env:
           MOZ_HEADLESS: "1"
         run: |
-          $setup = Join-Path $env:RUNNER_TEMP 'zotero.exe'
-          Invoke-WebRequest 'https://download.zotero.org/client/release/10.0.11/Zotero-10.0.11_x64_setup.exe' -OutFile $setup
-          if ((Get-FileHash $setup).Hash -ne '177cb20f844fb76ddd7d2cf83bbd7dc9c9919eddbef49d34eddde1c1f51bb25d') {
-            throw 'Unexpected Zotero installer digest'
-          }
-          $app = Join-Path $env:RUNNER_TEMP 'zotero'
-          7z x $setup "-o$app" -y -bso0
-          if ($LASTEXITCODE -ne 0) { throw 'Zotero extraction failed' }
           $xpi = Get-Item "$env:RUNNER_TEMP/candidate/*.xpi"
-          python scripts/test-environment/zotero-smoke.py "$app/core/zotero.exe" $xpi.FullName "$env:RUNNER_TEMP/smoke"
+          $versions = [ordered]@{
+            '11.0' = '76d3fffa1f9442a8919b0075504f78d3e53d355e2a9cd090abf472a533edba0b'
+            '10.0.11' = '177cb20f844fb76ddd7d2cf83bbd7dc9c9919eddbef49d34eddde1c1f51bb25d'
+          }
+          $failed = @()
+          foreach ($version in $versions.Keys) {
+            $app = Join-Path $env:RUNNER_TEMP "zotero-$version"
+            $setup = "$app.exe"
+            Invoke-WebRequest "https://download.zotero.org/client/release/$version/Zotero-${version}_x64_setup.exe" -OutFile $setup
+            if ((Get-FileHash $setup).Hash -ne $versions[$version]) { throw "Unexpected Zotero $version installer digest" }
+            7z x $setup "-o$app" -y -bso0
+            if ($LASTEXITCODE -ne 0) { throw "Zotero $version extraction failed" }
+            python scripts/test-environment/zotero-smoke.py "$app/core/zotero.exe" $xpi.FullName "$env:RUNNER_TEMP/smoke-$version"
+            if ($LASTEXITCODE -ne 0) { $failed += $version }
+          }
+          if ($failed) { throw "Zotero smoke test failed: $failed" }
       - name: Upload Zotero diagnostics
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-zotero-diagnostics
-          path: ${{ runner.temp }}/smoke/logs/
+          path: ${{ runner.temp }}/smoke-*/logs/
           retention-days: 7
