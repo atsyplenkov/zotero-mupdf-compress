@@ -6,6 +6,12 @@ import { dismissQueueDialog, showQueueIfWorking, stopAcceptingWork } from "./que
 const PANE_ID = "mupdf-compress-preferences";
 let shutdownRegistered = false;
 
+async function stopOperations(): Promise<void> {
+  const pump = stopAcceptingWork();
+  addon.operation = null;
+  await Promise.all([pump, releaseOperation()]);
+}
+
 async function onStartup(): Promise<void> {
   await Promise.all([Zotero.initializationPromise, Zotero.uiReadyPromise]);
   await releaseOperation();
@@ -13,10 +19,7 @@ async function onStartup(): Promise<void> {
   addon.operation = createOperation(rootURI);
   if (!shutdownRegistered) {
     // Zotero awaits these listeners before it closes the database and exits.
-    Zotero.addShutdownListener(async () => {
-      await stopAcceptingWork();
-      await releaseOperation();
-    });
+    Zotero.addShutdownListener(stopOperations);
     shutdownRegistered = true;
   }
   await addon.operation.ready;
@@ -63,9 +66,7 @@ async function onShutdown(): Promise<void> {
     addon.data.paneID = null;
   }
   unregisterMenus();
-  await stopAcceptingWork();
-  await releaseOperation();
-  addon.operation = null;
+  await stopOperations();
   addon.data.mainWindows.clear();
   addon.data.alive = false;
   if (Zotero.MuPDFCompress === addon) {

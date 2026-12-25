@@ -34,9 +34,13 @@ const hooks = registerHooks({
 });
 let session: typeof import("./session.ts");
 let operation: typeof import("./operation.ts");
+let queue: typeof import("./queue.ts");
+let lifecycle: typeof import("./hooks.ts").default;
 try {
   session = await import("./session.ts");
   operation = await import("./operation.ts");
+  queue = await import("./queue.ts");
+  lifecycle = (await import("./hooks.ts")).default;
 } finally {
   hooks.deregister();
 }
@@ -515,6 +519,140 @@ for (const stored of [true, false]) {
     });
   });
 }
+
+test("queue cancellation protects live PDFs and session ownership", { skip: process.platform !== "linux" }, async (t) => {
+  await withSessionHost(async (folder, subprocess) => {
+    const original = Buffer.concat([await readFile(new URL("./test-fixtures/unicode-metadata.pdf", import.meta.url)), Buffer.alloc(4096, 32)]);
+    const effects: string[] = [];
+    const items = [1, 2].map((id) => ({
+      id, libraryID: 1, key: String(id), attachmentContentType: "application/pdf",
+      isAttachment: () => true, isStoredFileAttachment: () => true, isEditable: () => true,
+      getFilePathAsync: async () => join(folder, `${id}.pdf`),
+      set attachmentSyncState(value: string) { effects.push(`${id}:${value}`); },
+      saveTx: async () => { effects.push(`${id}:save`); },
+    }));
+    for (const item of items) await writeFile(await item.getFilePathAsync(), original);
+    const live = await items[0].getFilePathAsync();
+    let cancel: () => void;
+    let shutdown: () => Promise<void>;
+    const messages = new Map<number, string>();
+    const progress = {
+      addListener(_name, listener) { cancel = listener; },
+      getDialog: () => ({ open() {}, isOpen: () => false, showMinimizeButton() {}, setStatus() {} }),
+      getRows: () => items, updateRow(id, _status, message) { messages.set(id, message); },
+      cancel() { cancel(); },
+    };
+    Object.assign(Zotero, {
+      Items: { get: (id) => items[id - 1] }, Reader: { _readers: [] },
+      Notifier: { trigger: async (_event, _type, id) => { effects.push(`${id}:refresh`); } },
+      ProgressQueues: { get: () => progress }, getMainWindows: () => [],
+      PreferencePanes: { register() {} }, addShutdownListener(listener) { shutdown = listener; },
+    });
+    const host = { data: { config: {}, mainWindows: new Set() }, operation: null };
+    Object.assign(globalThis, { addon: host, rootURI: nativeDirectory });
+    await lifecycle.onStartup();
+    const api = host.operation;
+    try {
+      const calls: string[] = [];
+      const spawnChild = subprocess.call;
+      subprocess.call = async (options) => {
+        calls.push(options.arguments[0]);
+        return spawnChild(options);
+      };
+      api.hooks.afterCompress = () => { cancel(); cancel(); };
+      queue.startCompress(items);
+      await t.waitFor(() => equal(api.snapshot().busy.length, 0));
+      deepEqual(calls, ["info", "clean"]);
+      deepEqual(await readFile(live), original);
+      deepEqual(api.snapshot().records, []);
+      deepEqual(effects, []);
+      equal(api.snapshot().lockAlive, true);
+
+      delete api.hooks.afterCompress;
+      IOUtils.move = async (source, destination) => {
+        const moving = rename(source, destination);
+        cancel();
+        await moving;
+      };
+      queue.startCompress(items);
+      await t.waitFor(() => equal(api.snapshot().busy.length, 0));
+      const compressed = await readFile(live);
+      ok(compressed.length < original.length);
+      deepEqual(effects, ["1:to_upload", "1:save", "1:refresh"]);
+      const { records } = api.snapshot();
+      equal(records.length, 1);
+      equal(records[0].phase, "compressed");
+      deepEqual(await readFile(records[0].backupPath), original);
+
+      IOUtils.move = rename;
+      IOUtils.setPermissions = async (path, mode) => {
+        await chmod(path, mode);
+        if (basename(path) === "output.pdf") cancel();
+      };
+      effects.length = 0;
+      queue.startRevert(items);
+      await t.waitFor(() => equal(api.snapshot().busy.length, 0));
+      deepEqual(await readFile(live), compressed);
+      deepEqual(api.snapshot().records, records);
+      deepEqual(await readFile(records[0].backupPath), original);
+      deepEqual(effects, []);
+
+      IOUtils.setPermissions = chmod;
+      const running = Promise.withResolvers<void>();
+      const exited = Promise.withResolvers<void>();
+      const acknowledge = Promise.withResolvers<void>();
+      let kills = 0;
+      let backup = "";
+      let output = "";
+      subprocess.call = async (options) => {
+        if (options.arguments[0] !== "clean") return spawnChild(options);
+        [backup, output] = options.arguments.slice(-2);
+        await writeFile(output, "unfinished");
+        const child = await spawnChild({ command: process.execPath, arguments: ["-e", "setInterval(() => {}, 1000)"] });
+        return {
+          ...child,
+          kill() { kills++; child.kill(); },
+          async wait() {
+            running.resolve();
+            const result = await child.wait();
+            exited.resolve();
+            await acknowledge.promise;
+            return result;
+          },
+        };
+      };
+      queue.startCompress([items[1], items[0]]);
+      await running.promise;
+      const stopping = Promise.all([shutdown(), lifecycle.onShutdown()]);
+      try {
+        await exited.promise;
+        equal(kills, 1);
+        equal(api.snapshot().lockAlive, true);
+        deepEqual(await readFile(backup), original);
+        equal(await readFile(output, "utf8"), "unfinished");
+        deepEqual(await readFile(records[0].backupPath), original);
+        equal((await api.revert(items[0])).code, "stopped");
+      } finally {
+        acknowledge.resolve();
+        await stopping;
+      }
+      equal(messages.get(2), "Cancelled");
+      equal(messages.get(1), "Shutting down");
+      deepEqual(await readFile(await items[1].getFilePathAsync()), original);
+      deepEqual(effects, []);
+      equal(existsSync(dirname(output)), false);
+      equal(existsSync(dirname(backup)), false);
+      equal(api.snapshot().lockAlive, false);
+      deepEqual(api.snapshot().busy, []);
+      deepEqual(api.snapshot().records, []);
+    } finally {
+      delete api.hooks.afterCompress;
+      await lifecycle.onShutdown();
+      Reflect.deleteProperty(globalThis, "addon");
+      Reflect.deleteProperty(globalThis, "rootURI");
+    }
+  });
+});
 
 test("Compress and Revert respect Zotero file-edit permissions throughout a session", { skip: process.platform !== "linux" }, async (t) => {
   await withSessionHost(async (folder) => {

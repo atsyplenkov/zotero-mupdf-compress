@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 
+import { EngineTask } from "./engine";
 import { log } from "./files";
 import {
   beginDecision,
@@ -51,7 +52,7 @@ interface ProgressQueuesApi {
 
 const QUEUE_ID = "mupdf-compress";
 
-let ledger: Ledger | null = null;
+let ledger: (Ledger & { task: EngineTask }) | null = null;
 let pumpTask: Promise<void> | null = null;
 let progressQueue: ProgressQueueApi | null = null;
 let suppressCancel = false;
@@ -68,7 +69,13 @@ function onQueueCancel(): void {
     return;
   }
   ledger.closedByQueue = true;
-  if (ledger.run === "processing") ledger.run = "cancel-requested";
+  cancelBatch();
+}
+
+function cancelBatch(): void {
+  if (ledger?.run !== "processing") return;
+  ledger.run = "cancel-requested";
+  ledger.task.cancel();
 }
 
 function ensureQueue(): ProgressQueueApi | null {
@@ -147,9 +154,10 @@ async function runOne(row: LedgerRow): Promise<void> {
       : markMissing(row).phase;
     return;
   }
-  const action = ledger?.action ?? "Compress";
+  if (!ledger || ledger.run !== "processing") return;
+  const { action, task } = ledger;
   try {
-    const outcome = action === "Revert" ? await operation.revert(item) : await operation.compress(item);
+    const outcome = action === "Revert" ? await operation.revert(item, task) : await operation.compress(item, task);
     row.phase = { kind: "done", result: resultFromOutcome(outcome) };
   } catch (error) {
     log("queue", action === "Revert" ? "revert-failed" : "compress-failed");
@@ -239,6 +247,7 @@ function begin(action: Action, selected: Zotero.Item[]): void {
     }
   }
   ledger = {
+    task: new EngineTask(),
     action,
     run: "processing",
     closedByQueue: false,
@@ -294,6 +303,6 @@ export function dismissQueueDialog(): void {
 }
 
 export function stopAcceptingWork(): Promise<void> {
-  if (ledger?.run === "processing") ledger.run = "cancel-requested";
+  cancelBatch();
   return pumpTask ?? Promise.resolve();
 }

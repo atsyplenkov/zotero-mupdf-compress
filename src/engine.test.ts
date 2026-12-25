@@ -107,6 +107,32 @@ async function withNodeIOUtils(run: () => Promise<void>) {
   }
 }
 
+test("cancellation during startup kills the late child once and waits for exit", async () => {
+  const task = new engine.EngineTask();
+  const exit = Promise.withResolvers<{ exitCode: number }>();
+  const killed = Promise.withResolvers<void>();
+  let kills = 0;
+  const host = {
+    async call() {
+      task.cancel();
+      return {
+        kill() { kills++; killed.resolve(); },
+        wait: () => exit.promise,
+        stdin: { async close() {} }, stdout: pipe(""), stderr: pipe(""),
+      };
+    },
+  };
+  let settled = false;
+  const result = engine.nativeRun(host, mutool, [], task).finally(() => { settled = true; });
+  await killed.promise;
+  task.cancel();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  equal(settled, false);
+  exit.resolve({ exitCode: 1 });
+  await rejects(result, { safeCode: "cancelled" });
+  equal(kills, 1);
+});
+
 test("a readable PDF with Unicode metadata is accepted for compression", async () => {
   equal(await documentInfo(subprocess, mutool, pdf), 1);
 });

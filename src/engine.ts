@@ -95,13 +95,46 @@ export async function drain(pipe: { readString(): Promise<string | undefined> },
   return text;
 }
 
+// Each operation runs at most one engine child at a time.
+export class EngineTask {
+  private cancelled = false;
+  private child?: { kill(timeout: number): void };
+
+  cancel(): void {
+    this.cancelled = true;
+    this.terminate();
+  }
+
+  check(): void {
+    if (this.cancelled) fail("cancelled");
+  }
+
+  attach(child: { kill(timeout: number): void }): void {
+    this.child = child;
+    this.check();
+  }
+
+  terminate(): void {
+    try {
+      this.child?.kill(0);
+    } catch {
+      // The child may already have exited. The runner still waits for exit.
+    }
+    this.detach();
+  }
+
+  detach(): void {
+    this.child = undefined;
+  }
+}
+
 export async function nativeRun(
   subprocess: any,
   mutoolPath: string,
   args: string[],
-  capture = false,
+  task = new EngineTask(),
 ): Promise<string> {
-  const result = await run(subprocess, mutoolPath, args, capture, false);
+  const result = await run(subprocess, mutoolPath, args, task, false);
   if (result.exitCode !== 0) fail("engine-exit");
   return result.stdout;
 }
@@ -116,10 +149,12 @@ async function run(
   subprocess: any,
   mutoolPath: string,
   args: string[],
-  captureStdout: boolean,
-  captureStderr: boolean,
+  task: EngineTask,
+  capture: boolean,
 ): Promise<RunResult> {
   let proc: any;
+  let exit: Promise<{ exitCode: number }> | undefined;
+  task.check();
   try {
     proc = await subprocess.call({
       command: mutoolPath,
@@ -128,25 +163,29 @@ async function run(
       environmentAppend: true,
       environment: { LC_ALL: "C", LANG: "C" },
     });
+    task.attach(proc);
     try {
       await proc.stdin.close();
     } catch (error) {
       // A short-lived child can exit before stdin is closed. Only EOF is benign.
       if ((error as { errorCode?: number }).errorCode !== subprocess.ERROR_END_OF_FILE) throw error;
     }
+    exit = Promise.resolve(proc.wait());
     const [stdout, stderr, result] = await Promise.all([
-      drain(proc.stdout, captureStdout),
-      drain(proc.stderr, captureStderr),
-      proc.wait(),
+      drain(proc.stdout, capture),
+      drain(proc.stderr, capture),
+      exit,
     ]);
     return { stdout, stderr, exitCode: result.exitCode };
   } catch (error) {
     if (proc) {
-      try {
-        proc.kill();
-      } catch {}
+      task.terminate();
+      await (exit ?? proc.wait());
     }
     fail((error as { safeCode?: string }).safeCode || "engine-unavailable");
+  } finally {
+    task.detach();
+    task.check();
   }
 }
 
@@ -155,8 +194,9 @@ export async function documentInfo(
   mutoolPath: string,
   path: string,
   failure = "unreadable",
+  task = new EngineTask(),
 ): Promise<number> {
-  const result = await run(subprocess, mutoolPath, ["info", "-M", path], true, true);
+  const result = await run(subprocess, mutoolPath, ["info", "-M", path], task, true);
   if (/cannot authenticate password/i.test(result.stderr)) fail("encrypted");
   if (result.exitCode !== 0) fail(failure);
   if (/Encryption object/i.test(result.stdout)) fail("encrypted");
@@ -165,10 +205,10 @@ export async function documentInfo(
   return Number(match[1]);
 }
 
-async function render(subprocess: any, mutoolPath: string, path: string): Promise<void> {
+async function render(subprocess: any, mutoolPath: string, path: string, task: EngineTask): Promise<void> {
   try {
     const discard = Services.appinfo.OS === "WINNT" ? "NUL" : "/dev/null";
-    await nativeRun(subprocess, mutoolPath, ["draw", "-r", "72", "-F", "ppm", "-o", discard, path]);
+    await nativeRun(subprocess, mutoolPath, ["draw", "-r", "72", "-F", "ppm", "-o", discard, path], task);
   } catch (error) {
     if ((error as { safeCode?: string }).safeCode === "engine-exit") fail("validation");
     throw error;
@@ -180,11 +220,12 @@ export async function validate(
   mutoolPath: string,
   input: string,
   output: string,
+  task = new EngineTask(),
 ): Promise<void> {
   if (!(await IOUtils.exists(output)) || !(await IOUtils.stat(output)).size) fail("validation");
-  if ((await documentInfo(subprocess, mutoolPath, input, "validation")) !== (await documentInfo(subprocess, mutoolPath, output, "validation"))) {
+  if ((await documentInfo(subprocess, mutoolPath, input, "validation", task)) !== (await documentInfo(subprocess, mutoolPath, output, "validation", task))) {
     fail("validation");
   }
-  await render(subprocess, mutoolPath, input);
-  await render(subprocess, mutoolPath, output);
+  await render(subprocess, mutoolPath, input, task);
+  await render(subprocess, mutoolPath, output, task);
 }

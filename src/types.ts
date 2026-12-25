@@ -77,6 +77,7 @@ export const UNTOUCHED_CODES = [
   "missing-path",
   "ineligible",
   "stopped",
+  "cancelled",
   "busy",
   "alias-busy",
   "alias-compressed",
@@ -99,8 +100,8 @@ export interface StartupDiagnostic {
 export interface OperationApi {
   ready: Promise<void>;
   hooks: Record<string, (context: Record<string, unknown>) => Promise<void> | void>;
-  compress(item: Zotero.Item | null): Promise<Outcome>;
-  revert(item: Zotero.Item | null): Promise<Outcome>;
+  compress(item: Zotero.Item | null, task?: import("./engine").EngineTask): Promise<Outcome>;
+  revert(item: Zotero.Item | null, task?: import("./engine").EngineTask): Promise<Outcome>;
   snapshot(): {
     ready: boolean;
     initializationError: string | null;

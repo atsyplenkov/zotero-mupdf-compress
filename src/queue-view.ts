@@ -74,6 +74,7 @@ const FAILURE_REASONS: Record<string, string> = {
   "missing-path": "Unsafe path",
   ineligible: "Not a stored PDF",
   stopped: "Shutting down",
+  cancelled: "Cancelled",
   busy: "Already running",
   "alias-busy": "File in use",
   "alias-compressed": "File already compressed",

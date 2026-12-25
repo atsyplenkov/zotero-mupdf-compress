@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 
-import { CLEAN, documentInfo, extractNative, nativeRun, validate } from "./engine";
+import { CLEAN, EngineTask, documentInfo, extractNative, nativeRun, validate } from "./engine";
 import { formatByteSize, formatSavedPercent } from "./file-size";
 import { attachmentPath, checkNoSymlinks, copyPrivateFile, ensurePrivateDirectory, fail, fileHash, join, loadModule, localFile, log, replaceFile, sameFile, uuid } from "./files";
 import { classifyMove, planCompress, planRevert, reconcileUnverified, type LiveHash } from "./recovery";
@@ -41,7 +41,7 @@ const operationHooks: Record<string, (context: Record<string, unknown>) => Promi
 const state: {
   native: Record<string, string>;
   records: Map<string, SessionRecord>;
-  busy: Map<string, Promise<void>>;
+  busy: Map<string, { task: EngineTask; done: Promise<void> }>;
   pathBusy: Map<string, string>;
   lock: Lock | null;
   sessionDir: string | null;
@@ -181,13 +181,18 @@ function knownSize(size: number | undefined): number | null {
   return typeof size === "number" && Number.isFinite(size) && size >= 0 ? size : null;
 }
 
-async function moveIntoPlace(item: Zotero.Item, path: string, output: string, beforeHash: string, intendedHash: string): Promise<ReturnType<typeof classifyMove>> {
+async function moveIntoPlace(item: Zotero.Item, path: string, output: string, beforeHash: string, intendedHash: string, task: EngineTask): Promise<ReturnType<typeof classifyMove>> {
   try {
     await hook("duringReplace", { item, path, output, intendedHash });
     requireLock();
-    await replaceFile(output, path, () => requireFilePermission(item));
+    await replaceFile(output, path, () => {
+      requireFilePermission(item);
+      // Once the move starts, verification and recovery must run to completion.
+      task.check();
+    });
   } catch (error) {
-    if ((error as { safeCode?: string })?.safeCode === "file-permission") throw error;
+    const code = (error as { safeCode?: string })?.safeCode;
+    if (code === "file-permission" || code === "cancelled") throw error;
     // A move can throw after installing the output. Verify the live bytes below.
   }
   return classifyMove(beforeHash, intendedHash, readLive(path));
@@ -260,9 +265,10 @@ async function applyMove(
   beforeHash: string,
   intendedHash: string,
   beforeBytes: number | null,
+  task: EngineTask,
 ): Promise<Outcome> {
   const stage = action === "Compress" ? "Replacing" : "Reverting";
-  const moved = await moveIntoPlace(item, record.path, output, beforeHash, intendedHash);
+  const moved = await moveIntoPlace(item, record.path, output, beforeHash, intendedHash, task);
   if (moved.kind === "unchanged") {
     return untouched("replacement-unchanged", "File replacement failed. The attachment bytes were verified unchanged.", false, stage, beforeBytes);
   }
@@ -307,7 +313,7 @@ async function applyMove(
   return resumeRevert(restoredRecord(record), item, beforeBytes ?? record.compressedSize, true);
 }
 
-async function runOperation(item: Zotero.Item | null, action: Action): Promise<Outcome> {
+async function runOperation(item: Zotero.Item | null, action: Action, task = new EngineTask()): Promise<Outcome> {
   let beforeBytes: number | null = null;
   const stage = "Preparing";
   if (!eligible(item)) {
@@ -339,7 +345,7 @@ async function runOperation(item: Zotero.Item | null, action: Action): Promise<O
   const done = new Promise<void>((resolve) => {
     resolveDone = resolve;
   });
-  state.busy.set(id, done);
+  state.busy.set(id, { task, done });
   let path = "";
   let createdBackup = "";
   let output = "";
@@ -349,6 +355,7 @@ async function runOperation(item: Zotero.Item | null, action: Action): Promise<O
     requireFilePermission(item);
     path = await attachmentPath(item);
     const measured = await byteSize(path);
+    task.check();
     if (measured !== null) beforeBytes = measured;
     const pathOwner = [...state.pathBusy].find(([active]) => sameFile(path, active))?.[1];
     if (pathOwner && pathOwner !== id) {
@@ -385,14 +392,15 @@ async function runOperation(item: Zotero.Item | null, action: Action): Promise<O
       }
       await hook("afterBackup", { action, item, path, backupPath: createdBackup });
       if (fileHash(createdBackup) !== beforeHash) fail("backup");
-      await documentInfo(state.subprocess, mutool, createdBackup);
+      await documentInfo(state.subprocess, mutool, createdBackup, "unreadable", task);
       outputDir = await prepareOutputDirectory(path);
       output = join(outputDir, "output.pdf");
-      await nativeRun(state.subprocess, mutool, [...CLEAN, createdBackup, output]);
+      await nativeRun(state.subprocess, mutool, [...CLEAN, createdBackup, output], task);
       await hook("afterCompress", { action, item, path, backupPath: createdBackup, output });
-      await validate(state.subprocess, mutool, createdBackup, output);
+      await validate(state.subprocess, mutool, createdBackup, output, task);
       const originalSize = knownSize((await IOUtils.stat(createdBackup)).size);
       const compressedSize = knownSize((await IOUtils.stat(output)).size);
+      task.check();
       if (originalSize === null || originalSize <= 0 || compressedSize === null) fail("validation");
       if (compressedSize >= originalSize) {
         return {
@@ -422,7 +430,7 @@ async function runOperation(item: Zotero.Item | null, action: Action): Promise<O
         compressedHash: intendedHash,
         compressedSize,
       };
-      return await applyMove("Compress", item, record, output, beforeHash, intendedHash, beforeBytes);
+      return await applyMove("Compress", item, record, output, beforeHash, intendedHash, beforeBytes, task);
     }
 
     if (!previous) return untouched("no-record", "Revert is unavailable: no successful compression is recorded for this attachment in this Zotero session. The attachment was not changed.", false, stage, beforeBytes);
@@ -469,9 +477,10 @@ async function runOperation(item: Zotero.Item | null, action: Action): Promise<O
     requireLock();
     if (sharedReaderOpen(path, item)) fail("open");
     if (!(await currentMatches(item, path, previous.compressedHash))) fail("revert-changed");
-    return await applyMove("Revert", item, previous, output, previous.compressedHash, previous.originalHash, beforeBytes);
+    return await applyMove("Revert", item, previous, output, previous.compressedHash, previous.originalHash, beforeBytes, task);
   } catch (error) {
     const code = (error as { safeCode?: string }).safeCode || "";
+    if (code === "cancelled") return untouched("cancelled", "Cancelled. The attachment was not changed.", false, stage, beforeBytes);
     logFailure(error, code);
     if (ENGINE_CODES.includes(code)) return untouched("engine", ENGINE_FAILURE, false, stage, beforeBytes);
     const known = BLOCKED_MESSAGES[code];
@@ -505,10 +514,11 @@ export function hasSessionBackup(id: string): boolean {
 
 export function releaseOperation(): Promise<void> {
   state.stopping = true;
+  for (const { task } of state.busy.values()) task.cancel();
   if (!releasePromise) {
     releasePromise = (async () => {
       if (state.ready) await state.ready;
-      await Promise.allSettled(state.busy.values());
+      await Promise.allSettled([...state.busy.values()].map(({ done }) => done));
       const lock = state.lock;
       const sessionDir = state.sessionDir;
       state.lock = null;
@@ -582,8 +592,8 @@ export function createOperation(root: string): OperationApi {
   return {
     ready,
     hooks: operationHooks,
-    compress: (item) => runOperation(item, "Compress"),
-    revert: (item) => runOperation(item, "Revert"),
+    compress: (item, task) => runOperation(item, "Compress", task),
+    revert: (item, task) => runOperation(item, "Revert", task),
     snapshot: () => ({
       ready: state.initialized,
       initializationError: state.initializationError,
