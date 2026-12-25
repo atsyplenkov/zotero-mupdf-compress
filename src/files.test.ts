@@ -67,7 +67,8 @@ test("Windows private directory creation supplies a protected owner-only ACL at 
   }
 });
 
-for (const failAt of ["close advapi32.dll", "advapi32.dll", "GetTokenInformation",
+for (const failAt of ["close advapi32.dll", "close kernel32.dll", "advapi32.dll",
+  "close token", "free allocation", "GetTokenInformation",
   "ConvertStringSecurityDescriptorToSecurityDescriptorW", "GetNamedSecurityInfoW"]) {
   test(`Windows releases directory resources after failure in ${failAt}`, async () => {
     const host = windowsCtypes({ failAt });
@@ -113,7 +114,8 @@ async function checkPrivateCopy(outcome: string) {
   const host = windowsCtypes({ failAt: outcome === "close output" ? `close ${output}` : outcome });
   if (outcome === "collision") host.entries.set(output, { attributes: 0, bytes: Buffer.from("existing") });
   host.entries.set(session, { attributes: 0x10, sddl: `O:${host.sid}D:P(A;OICI;FA;;;${host.sid})` });
-  host.entries.set(source, { attributes: 0, bytes: Buffer.from("original") });
+  const bytes = outcome === "delay" ? Buffer.alloc(1024 * 1024 + 1, 42) : Buffer.from("original");
+  host.entries.set(source, { attributes: 0, bytes });
   Object.defineProperty(globalThis, "ChromeUtils", {
     configurable: true, value: { importESModule: () => ({ ctypes: host.ctypes }) },
   });
@@ -126,14 +128,15 @@ async function checkPrivateCopy(outcome: string) {
   try {
     if (outcome === "success") await copyPrivateFile(source, output);
     else await rejects(copyPrivateFile(source, output), {
-      safeCode: outcome === "collision" ? "backup" : "windows-security-unavailable",
+      safeCode: ["collision", "short write"].includes(outcome) ? "backup" : "windows-security-unavailable",
     });
     equal(host.live.size, 0);
     const copied = host.entries.get(output);
     if (outcome === "collision") return equal(copied?.bytes.toString(), "existing");
     equal(copied?.sddl, `O:${host.sid}D:P(A;;FA;;;${host.sid})`);
-    if (outcome === "WriteFile") return equal(copied?.bytes.length, 0);
-    equal(copied?.bytes.toString(), "original");
+    if (["ReadFile", "WriteFile"].includes(outcome)) return equal(copied?.bytes.length, 0);
+    const partial = ["delay", "short write"].includes(outcome);
+    deepEqual(copied?.bytes, partial ? bytes.subarray(0, -1) : bytes);
     equal(copied?.privateBeforeWrite, true);
   } finally {
     if (originalChrome) Object.defineProperty(globalThis, "ChromeUtils", originalChrome);
@@ -143,7 +146,7 @@ async function checkPrivateCopy(outcome: string) {
   }
 }
 
-for (const outcome of ["success", "collision", "WriteFile", "delay", "close output"]) {
+for (const outcome of ["success", "collision", "ReadFile", "WriteFile", "short write", "delay", "close output"]) {
   test(`Windows creates private backups and releases copy resources: ${outcome}`, () => checkPrivateCopy(outcome));
 }
 

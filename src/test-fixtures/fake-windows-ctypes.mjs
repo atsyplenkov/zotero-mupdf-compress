@@ -87,8 +87,8 @@ export function windowsCtypes({ replaceFails = false, failAt = "" } = {}) {
             WriteFile(handle, buffer, length, written) {
               const entry = entries.get(handle.value);
               entry.privateBeforeWrite = entry.sddl === `O:${sid}D:P(A;;FA;;;${sid})`;
-              entry.bytes = Buffer.concat([entry.bytes, Buffer.from(buffer.subarray(0, length))]);
-              written.value = length;
+              written.value = failAt === "short write" ? length - 1 : length;
+              entry.bytes = Buffer.concat([entry.bytes, Buffer.from(buffer.subarray(0, written.value))]);
               return 1;
             },
             GetFileInformationByHandle(handle, info) {
@@ -157,7 +157,11 @@ export function windowsCtypes({ replaceFails = false, failAt = "" } = {}) {
               created.push(path);
               return 1;
             },
-            LocalFree(value) { release(value); return pointer(); },
+            LocalFree(value) {
+              release(value);
+              if (failAt === "free allocation") throw new Error(failAt);
+              return pointer();
+            },
           };
           if (!(name in methods)) throw new Error(`Unexpected Win32 call: ${name}`);
           return name === failAt ? () => { throw new Error(name); } : methods[name];
