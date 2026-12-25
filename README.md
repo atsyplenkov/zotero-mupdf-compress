@@ -79,6 +79,17 @@ are changed at their existing location.
 Encrypted PDFs are not processed. Files open in Zotero’s reader must be closed
 before compression or Revert.
 
+### Cancel a batch
+
+Choose **Cancel** to stop the PDF engine and skip the remaining files. If file
+replacement has already started, the extension finishes checking that file and
+updating its sync and recovery information. Earlier changes stay in place. You
+can start another batch once cancellation finishes.
+
+Closing Zotero or disabling the extension also stops the engine. The extension
+waits for the engine to exit before removing its working files and keeps the
+session lock until active operations and backup cleanup finish.
+
 ### Revert a compression
 
 Select the attachment or its parent item, then choose **Compress PDF → Revert**
