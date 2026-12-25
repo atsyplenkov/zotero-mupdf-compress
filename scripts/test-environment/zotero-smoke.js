@@ -58,6 +58,42 @@ async function runSmoke() {
     if (report.restored !== report.original || addon.snapshot().records.length) {
       throw new Error("Revert did not restore the original and clear recovery state");
     }
+    if (Zotero.isWin) {
+      await record("linked PDF aliases");
+      const link = name => Zotero.Attachments.linkFromFile({
+        file: PathUtils.join(profile, name), contentType: "application/pdf",
+      });
+      const owner = await link("résumé test.pdf");
+      const alias = await link("résumé TEST.pdf");
+      const source = owner.getFilePath();
+      if (source === alias.getFilePath()) throw new Error("Expected different linked path spellings");
+      const api = addon.operation;
+      const expectCode = (result, code) => {
+        if (result?.code !== code) throw new Error(`Expected ${code}, got ${result?.code}`);
+      };
+      const reader = await Zotero.Reader.open(alias.id);
+      expectCode(await api.compress(owner), "open");
+      reader.close();
+      await waitFor(() => !Zotero.Reader._readers.includes(reader));
+
+      let concurrent;
+      api.hooks.afterBackup = async () => {
+        delete api.hooks.afterBackup;
+        concurrent = await api.compress(alias);
+      };
+      expectCode(await api.compress(owner), "success");
+      expectCode(concurrent, "alias-busy");
+      await record("linked PDF replaced");
+      expectCode(await api.compress(alias), "alias-compressed");
+      expectCode(await api.revert(alias), "alias-compressed");
+      expectCode(await api.revert(owner), "success");
+      if (await IOUtils.computeHexDigest(source, "sha256") !== report.original) {
+        throw new Error("Linked PDF was not restored");
+      }
+      expectCode(await api.compress(alias), "success");
+      expectCode(await api.revert(alias), "success");
+      await record("linked PDF aliases restored");
+    }
     report.passed = true;
   } catch (error) {
     report.error = String(error);

@@ -3,7 +3,7 @@
 import { deepEqual, equal, match, ok, rejects } from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { constants, existsSync, lstatSync, readFileSync, statSync, accessSync } from "node:fs";
+import { constants, existsSync, lstatSync, readFileSync, realpathSync, statSync, accessSync } from "node:fs";
 import { chmod, copyFile, mkdir, mkdtemp, readFile, readdir, rename, rm, rmdir, stat, symlink, unlink, writeFile } from "node:fs/promises";
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
@@ -56,6 +56,7 @@ async function makePrivateDirectory(path: string) {
 class LocalFile {
   path = "";
   initWithPath(path: string) { this.path = path; }
+  normalize() { this.path = realpathSync(this.path); }
   get parent(): LocalFile | null {
     const parent = dirname(this.path);
     if (parent === this.path) return null;
@@ -336,6 +337,66 @@ test("session startup stops when exclusive ownership cannot be established", asy
   await withSessionHost(async (folder, subprocess) => {
     await rejects(initSession(subprocess, join(folder, "missing-helper")), { safeCode: "lock-unavailable" });
     equal((await readdir(join(folder, "mupdf-compress-v1"))).length, 0);
+  });
+});
+
+test("linked attachments share file protection but only the owner can Revert", { skip: process.platform !== "linux" }, async () => {
+  await withSessionHost(async (folder) => {
+    const original = Buffer.concat([await readFile(new URL("./test-fixtures/unicode-metadata.pdf", import.meta.url)), Buffer.alloc(4096, 32)]);
+    function linked(id: number, path: string) {
+      return {
+        id, path, libraryID: 1, key: String(id), attachmentContentType: "application/pdf",
+        isAttachment: () => true, isStoredFileAttachment: () => false, isLinkedFileAttachment: () => true,
+        isEditable: () => true, getFilePath() { return this.path; }, async getFilePathAsync() { return this.path; },
+      };
+    }
+    const owner = linked(1, `${folder}/Paper.pdf`);
+    const alias = linked(2, `${folder}/./Paper.pdf`);
+    await writeFile(owner.path, original);
+    const readers = [{ _item: alias }];
+    Object.assign(Zotero, { Reader: { _readers: readers }, Notifier: { trigger: async () => {} } });
+    const api = operation.createOperation(nativeDirectory);
+    try {
+      await api.ready;
+      const blocked = await api.compress(owner);
+      equal(queueMessage({ kind: "done", result: resultFromOutcome(blocked) }), "Open in reader");
+      deepEqual(await readFile(owner.path), original);
+      readers.pop();
+      let reason = "";
+      api.hooks.afterBackup = async () => {
+        delete api.hooks.afterBackup;
+        const concurrent = await api.compress(alias);
+        reason = queueMessage({ kind: "done", result: resultFromOutcome(concurrent) });
+      };
+      const before = await stat(owner.path, { bigint: true });
+      const result = await api.compress(owner);
+      equal(reason, "File in use");
+      equal(result.code, "success");
+      const installed = await stat(alias.path, { bigint: true });
+      ok(installed.ino !== before.ino);
+      const repeated = await api.compress(alias);
+      equal(queueMessage({ kind: "done", result: resultFromOutcome(repeated) }), "File already compressed");
+      equal((await api.revert(alias)).code, "alias-compressed");
+      deepEqual(api.snapshot().records.map(({ id }) => id), ["1:1"]);
+
+      const distinct = linked(3, `${folder}/paper.pdf`);
+      await copyFile(owner.path, distinct.path);
+      const path = owner.path;
+      owner.path = distinct.path;
+      equal((await api.revert(owner)).code, "revert-changed");
+      owner.path = path;
+      await writeFile(distinct.path, original);
+      equal((await api.compress(distinct)).code, "success");
+      readers.push({ _item: alias });
+      equal((await api.revert(owner)).code, "open");
+      readers.pop();
+      equal((await api.revert(owner)).code, "success");
+      deepEqual(await readFile(alias.path), original);
+      equal((await api.compress(alias)).code, "success");
+    } finally {
+      delete api.hooks.afterBackup;
+      await operation.releaseOperation();
+    }
   });
 });
 

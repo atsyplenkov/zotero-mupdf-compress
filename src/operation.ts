@@ -2,7 +2,7 @@
 
 import { CLEAN, documentInfo, extractNative, nativeRun, validate } from "./engine";
 import { formatByteSize, formatSavedPercent } from "./file-size";
-import { attachmentPath, checkNoSymlinks, copyPrivateFile, ensurePrivateDirectory, fail, fileHash, join, loadModule, localFile, log, replaceFile, uuid } from "./files";
+import { attachmentPath, checkNoSymlinks, copyPrivateFile, ensurePrivateDirectory, fail, fileHash, join, loadModule, localFile, log, replaceFile, sameFile, uuid } from "./files";
 import { classifyMove, planCompress, planRevert, reconcileUnverified, type LiveHash } from "./recovery";
 import { type Lock, cleanSession, initSession, releaseLock } from "./session";
 import { eligible } from "./target";
@@ -90,13 +90,12 @@ function sharedReaderOpen(path: string, item: Zotero.Item): boolean {
   return readers.some((reader) => {
     if (reader.itemID === item.id || reader._item?.id === item.id) return true;
     if (!reader._item) return false;
-    let otherPath: string | false;
     try {
-      otherPath = reader._item.getFilePath();
+      const otherPath = reader._item.getFilePath();
+      return !!otherPath && sameFile(path, otherPath);
     } catch {
       fail("reader-check-unavailable");
     }
-    return otherPath === path;
   });
 }
 
@@ -385,11 +384,11 @@ async function runOperation(item: Zotero.Item | null, action: Action): Promise<O
     path = await attachmentPath(item);
     const measured = await byteSize(path);
     if (measured !== null) beforeBytes = measured;
-    const pathOwner = state.pathBusy.get(path);
+    const pathOwner = [...state.pathBusy].find(([active]) => sameFile(path, active))?.[1];
     if (pathOwner && pathOwner !== id) {
       return untouched("alias-busy", `An operation is already running for another attachment (${pathOwner}) referencing this PDF. Wait for it to finish.`, null, stage, beforeBytes);
     }
-    const recordOwner = [...state.records.values()].find((candidate) => candidate.id !== id && candidate.path === path);
+    const recordOwner = [...state.records.values()].find((candidate) => candidate.id !== id && sameFile(path, candidate.path));
     if (recordOwner) return untouched("alias-compressed", ownerMessage(recordOwner), false, stage, beforeBytes);
     let previous = state.records.get(id) ?? null;
     const plan = action === "Compress" ? planCompress(previous) : planRevert(previous);

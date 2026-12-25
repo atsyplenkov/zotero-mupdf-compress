@@ -36,9 +36,9 @@ function native<T>(action: (ctypes: any, kernel: any, security: any) => T): T {
   }
 }
 
-export function checkWindowsPath(path: string, allowMissing: boolean): void {
+export function checkWindowsPath(path: string, allowMissing: boolean): string | undefined {
   const parts = windowsParts(path);
-  native((ctypes, kernel) => {
+  return native((ctypes, kernel) => {
     const attributes = kernel.declare("GetFileAttributesW", ctypes.winapi_abi, ctypes.uint32_t, ctypes.jschar.ptr);
     const ptr = ctypes.voidptr_t;
     const dword = ctypes.uint32_t;
@@ -73,6 +73,7 @@ export function checkWindowsPath(path: string, allowMissing: boolean): void {
           if (!info(handle, stat.address()) || (Number(stat.attributes) & 0x400) || Number(stat.links) !== 1) {
             fail("unsafe-path");
           }
+          if (current === path) return `${stat.volume}:${stat.indexHigh}:${stat.indexLow}`;
         } finally { close(handle); }
       }
     }

@@ -38,6 +38,21 @@ function windowsFileSystem(path: string): boolean {
   return (typeof Zotero !== "undefined" && Zotero.isWin) || /^[a-zA-Z]:/.test(path);
 }
 
+function fileIdentity(path: string): string | undefined {
+  if (windowsFileSystem(path)) return checkWindowsPath(path, true);
+  const file = localFile(path);
+  if (!file.exists()) return;
+  file.normalize();
+  return file.path;
+}
+
+// Resolve both names afresh: replacement can change the file ID at either path.
+export function sameFile(path: string, other: string): boolean {
+  if (path === other) return true;
+  const id = fileIdentity(path);
+  return id !== undefined && id === fileIdentity(other);
+}
+
 export function checkNoSymlinks(path: string, allowMissing = false): void {
   if (typeof path === "string" && windowsFileSystem(path)) {
     checkWindowsPath(path, allowMissing);
