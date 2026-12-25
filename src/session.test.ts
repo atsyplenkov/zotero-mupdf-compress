@@ -385,6 +385,23 @@ test("Compress and Revert respect Zotero file-edit permissions throughout a sess
         deepEqual(effects, []);
       });
 
+      await t.test("losing access after backup leaves the original in place and removes the unused backup", async (t) => {
+        stored.isEditable = () => true;
+        let backup = "";
+        const afterBackup = api.hooks.afterBackup;
+        t.after(() => { api.hooks.afterBackup = afterBackup; });
+        api.hooks.afterBackup = ({ backupPath }) => {
+          backup = backupPath;
+          stored.isEditable = () => false;
+        };
+        equal((await api.compress(stored)).code, "file-permission");
+        ok(backup);
+        equal(existsSync(backup), false);
+        deepEqual(await readFile(stored.path), original);
+        deepEqual(api.snapshot().records, []);
+        deepEqual(effects, []);
+      });
+
       await t.test("permission loss while setting output permissions blocks Compress", async () => {
         stored.isEditable = () => true;
         IOUtils.setPermissions = async (path, mode) => {
