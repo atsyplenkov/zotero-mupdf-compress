@@ -1,16 +1,18 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 
-import { equal, ok, rejects } from "node:assert/strict";
+import { deepEqual, equal, match, ok, rejects } from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
-import { constants, existsSync, lstatSync, statSync, accessSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, readdir, rm, rmdir, stat, symlink, unlink, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { constants, existsSync, lstatSync, readFileSync, statSync, accessSync } from "node:fs";
+import { chmod, copyFile, mkdir, mkdtemp, readFile, readdir, rename, rm, rmdir, stat, symlink, unlink, writeFile } from "node:fs/promises";
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { type Readable } from "node:stream";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { queueMessage, resultFromOutcome } from "./queue-view.ts";
+import { selectPdfs } from "./target.ts";
 
 // Exercise the extension's session APIs with Node adapters for Gecko host APIs.
 const hooks = registerHooks({
@@ -18,13 +20,23 @@ const hooks = registerHooks({
     if (process.platform === "win32" && specifier === "./windows.ts") {
       return nextResolve(new URL("./test-fixtures/windows-node-host.mjs", import.meta.url).href, context);
     }
-    if (specifier === "./engine" || specifier === "./files") return nextResolve(specifier + ".ts", context);
+    if (specifier === "./engine" && context.parentURL?.endsWith("/operation.ts")) {
+      // Run the packaged tools directly; native-extraction.test.ts covers installation.
+      const source = `export * from ${JSON.stringify(new URL("./engine.ts", import.meta.url).href)};
+        export function extractNative(root) {
+          return { mutool: root + '/mutool', 'session-lock': root + '/session-lock' };
+        }`;
+      return nextResolve("data:text/javascript," + encodeURIComponent(source), context);
+    }
+    if (specifier.startsWith("./") && !specifier.endsWith(".ts")) return nextResolve(specifier + ".ts", context);
     return nextResolve(specifier, context);
   },
 });
 let session: typeof import("./session.ts");
+let operation: typeof import("./operation.ts");
 try {
   session = await import("./session.ts");
+  operation = await import("./operation.ts");
 } finally {
   hooks.deregister();
 }
@@ -52,6 +64,7 @@ class LocalFile {
     return file;
   }
   get leafName() { return basename(this.path); }
+  get permissions() { return statSync(this.path).mode; }
   exists() { return existsSync(this.path); }
   isSymlink() {
     try { return lstatSync(this.path).isSymbolicLink(); }
@@ -114,19 +127,33 @@ async function withSessionHost(
         pid: child.pid,
         stdin: { async close() { child.stdin.end(); } },
         stdout: pipe(child.stdout), stderr: pipe(child.stderr),
-        wait: () => exited,
+        wait: async () => { await exited; return { exitCode: child.exitCode }; },
         kill: () => child.kill("SIGKILL"),
       };
     },
   };
   const globals = {
     Services: { uuid: { generateUUID: () => `{${randomUUID()}}` }, appinfo: { OS: windows ? "WINNT" : "Linux" } },
-    Zotero: { Prefs: { get: () => folder }, debug: () => {} },
+    Zotero: { Prefs: { get: (name: string) => name.endsWith(".testMode") ? true : folder }, debug: () => {} },
+    ChromeUtils: { importESModule: () => ({ Subprocess: subprocess }) },
     Components: {
-      classes: { "@mozilla.org/file/local;1": { createInstance: () => new LocalFile() } },
+      classes: {
+        "@mozilla.org/file/local;1": { createInstance: () => new LocalFile() },
+        "@mozilla.org/network/file-input-stream;1": { createInstance: () => ({
+          path: "", init(file: LocalFile) { this.path = file.path; }, close() {},
+        }) },
+        "@mozilla.org/security/hash;1": { createInstance: () => ({
+          hash: createHash("sha256"), init() {},
+          updateFromStream(stream: { path: string }) { this.hash.update(readFileSync(stream.path)); },
+          finish() { return this.hash.digest("latin1"); },
+        }) },
+      },
       interfaces: { nsIFile: {} },
     },
     IOUtils: {
+      copy: (source: string, dest: string) => copyFile(source, dest, constants.COPYFILE_EXCL),
+      move: rename,
+      setPermissions: chmod,
       makeDirectory: (path: string, options: { permissions: number; ignoreExisting?: boolean }) =>
         mkdir(path, { mode: options.permissions, recursive: options.ignoreExisting }),
       exists: async (path: string) => existsSync(path),
@@ -309,5 +336,103 @@ test("session startup stops when exclusive ownership cannot be established", asy
   await withSessionHost(async (folder, subprocess) => {
     await rejects(initSession(subprocess, join(folder, "missing-helper")), { safeCode: "lock-unavailable" });
     equal((await readdir(join(folder, "mupdf-compress-v1"))).length, 0);
+  });
+});
+
+test("Compress and Revert respect Zotero file-edit permissions throughout a session", { skip: process.platform !== "linux" }, async (t) => {
+  await withSessionHost(async (folder) => {
+    const original = Buffer.concat([await readFile(new URL("./test-fixtures/unicode-metadata.pdf", import.meta.url)), Buffer.alloc(4096, 32)]);
+    const effects: string[] = [];
+    function attachment(id: number, stored: boolean) {
+      const path = join(folder, `${id}.pdf`);
+      return {
+        id, path, libraryID: 1, key: String(id), attachmentContentType: "application/pdf",
+        isAttachment: () => true, isStoredFileAttachment: () => stored, isLinkedFileAttachment: () => !stored,
+        isEditable: () => true, getFilePathAsync: async () => path,
+        set attachmentSyncState(value: string) { effects.push(`${id}:${value}`); },
+        saveTx: async () => { effects.push(`${id}:save`); },
+      };
+    }
+    const stored = attachment(1, true);
+    stored.isEditable = () => false;
+    const linked = attachment(2, false);
+    for (const item of [stored, linked]) await writeFile(item.path, original);
+    Object.assign(Zotero, {
+      Items: { get: () => [stored, linked] }, Reader: { _readers: [] },
+      Notifier: { trigger: async (_event, _type, id) => { effects.push(`${id}:refresh`); } },
+    });
+    const api = operation.createOperation(nativeDirectory);
+    try {
+      await api.ready;
+      equal(api.snapshot().ready, true);
+      api.hooks.afterBackup = ({ item }) => { effects.push(`${item.id}:backup`); };
+      const parent = { isAttachment: () => false, isRegularItem: () => true, getAttachments: () => [1, 2] };
+      const [first, second] = selectPdfs([parent]);
+      const blocked = await api.compress(first);
+      deepEqual(await readFile(stored.path), original);
+      deepEqual(api.snapshot().records, []);
+      deepEqual(effects, []);
+      match(queueMessage({ kind: "done", result: resultFromOutcome(blocked) }), /check.*permission/i);
+      equal((await api.compress(second)).code, "success");
+      equal((await api.revert(second)).code, "success");
+      deepEqual(await readFile(linked.path), original);
+      deepEqual(effects, ["2:backup", "2:refresh", "2:refresh"]);
+
+      await t.test("an unavailable permission check blocks preparation", async () => {
+        effects.length = 0;
+        stored.isEditable = () => { throw new Error("Library unavailable"); };
+        equal((await api.compress(stored)).code, "file-permission");
+        deepEqual(effects, []);
+      });
+
+      await t.test("permission loss while setting output permissions blocks Compress", async () => {
+        stored.isEditable = () => true;
+        IOUtils.setPermissions = async (path, mode) => {
+          await chmod(path, mode);
+          if (basename(path) === "output.pdf") stored.isEditable = () => false;
+        };
+        const result = await api.compress(stored);
+        IOUtils.setPermissions = chmod;
+        equal(result.code, "file-permission");
+        deepEqual(await readFile(stored.path), original);
+        deepEqual(api.snapshot().records, []);
+        deepEqual(effects, ["1:backup"]);
+      });
+
+      await t.test("blocked Revert keeps the verified backup for retry after access returns", async () => {
+        effects.length = 0;
+        stored.isEditable = () => true;
+        equal((await api.compress(stored)).code, "success");
+        deepEqual(effects, ["1:backup", "1:to_upload", "1:save", "1:refresh"]);
+        effects.length = 0;
+        const compressed = await readFile(stored.path);
+        ok(compressed.length < original.length);
+        const { records } = api.snapshot();
+        equal(records.length, 1);
+        const { backupPath } = records[0];
+
+        stored.isEditable = () => false;
+        equal((await api.revert(stored)).code, "file-permission");
+        stored.isEditable = () => true;
+        api.hooks.duringReplace = () => { stored.isEditable = () => false; };
+        equal((await api.revert(stored)).code, "file-permission");
+        delete api.hooks.duringReplace;
+        deepEqual(await readFile(stored.path), compressed);
+        deepEqual(api.snapshot().records, records);
+        deepEqual(await readFile(backupPath), original);
+        deepEqual(effects, []);
+
+        stored.isEditable = () => true;
+        equal((await api.revert(stored)).code, "success");
+        deepEqual(await readFile(stored.path), original);
+        deepEqual(effects, ["1:to_upload", "1:save", "1:refresh"]);
+        deepEqual(api.snapshot().records, []);
+        equal(existsSync(backupPath), false);
+      });
+    } finally {
+      delete api.hooks.afterBackup;
+      delete api.hooks.duringReplace;
+      await operation.releaseOperation();
+    }
   });
 });

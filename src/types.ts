@@ -54,6 +54,7 @@ export type Outcome =
   | (OutcomeBase & { code: UntouchedCode; changed: false | null; beforeBytes: number | null; producedBytes: null });
 
 export const UNTOUCHED_CODES = [
+  "file-permission",
   "open",
   "missing",
   "encrypted",

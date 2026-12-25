@@ -93,12 +93,14 @@ export async function copyPrivateFile(source: string, destination: string): Prom
   await IOUtils.setPermissions(destination, 0o600);
 }
 
-export async function replaceFile(output: string, original: string): Promise<void> {
+export async function replaceFile(output: string, original: string, beforeMove: () => void): Promise<void> {
   if (windowsFileSystem(original)) {
+    beforeMove();
     replaceWindowsFile(output, original);
     return;
   }
   await IOUtils.setPermissions(output, localFile(original).permissions & 0o777);
+  beforeMove();
   await IOUtils.move(output, original);
 }
 

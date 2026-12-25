@@ -56,6 +56,7 @@ export function queueStatus(phase: Phase): number {
 }
 
 const FAILURE_REASONS: Record<string, string> = {
+  "file-permission": "Check Zotero file-edit permissions and retry",
   open: "Open in reader",
   missing: "File not found",
   encrypted: "Encrypted",

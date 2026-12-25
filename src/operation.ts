@@ -15,6 +15,7 @@ const UNKNOWN_FAILURE = "The operation could not finish. The attachment was not 
 const UNRESOLVED = "The previous replacement could not be verified. The verified original backup was retained. The attachment was not changed.";
 const ENGINE_CODES = ["engine-unavailable", "engine-exit", "engine-output-limit"];
 const BLOCKED_MESSAGES: Record<string, string> = {
+  "file-permission": "Check your permission to edit files in this Zotero library and try again. The attachment was not changed.",
   open: "Close this PDF in the Zotero reader and try again. The attachment was not changed.",
   missing: "The attachment file could not be found. Locate it in Zotero and try again. The extension did not change the attachment.",
   encrypted: "The PDF is encrypted. The extension does not ask for a password and does not change encrypted attachments.",
@@ -71,6 +72,15 @@ let releasePromise: Promise<void> | null = null;
 
 function requireLock(): void {
   if (!state.lock?.alive) fail("lock-unavailable");
+}
+
+function requireFilePermission(item: Zotero.Item): void {
+  try {
+    if (item.isEditable() === true) return;
+  } catch {
+    // Zotero could not establish edit access.
+  }
+  fail("file-permission");
 }
 
 function sharedReaderOpen(path: string, item: Zotero.Item): boolean {
@@ -173,9 +183,10 @@ async function moveIntoPlace(item: Zotero.Item, path: string, output: string, be
   try {
     await hook("duringReplace", { item, path, output, intendedHash });
     requireLock();
-    await replaceFile(output, path);
-  } catch {
-    return classifyMove(beforeHash, intendedHash, readLive(path));
+    await replaceFile(output, path, () => requireFilePermission(item));
+  } catch (error) {
+    if ((error as { safeCode?: string })?.safeCode === "file-permission") throw error;
+    // A move can throw after installing the output. Verify the live bytes below.
   }
   return classifyMove(beforeHash, intendedHash, readLive(path));
 }
@@ -370,6 +381,7 @@ async function runOperation(item: Zotero.Item | null, action: Action): Promise<O
   let outputDir = "";
   try {
     requireLock();
+    requireFilePermission(item);
     path = await attachmentPath(item);
     const measured = await byteSize(path);
     if (measured !== null) beforeBytes = measured;

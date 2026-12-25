@@ -136,8 +136,8 @@ for (const outcome of ["installed", "collision", "replacement-failed"]) {
       configurable: true, value: { uuid: { generateUUID: () => "{staged}" } },
     });
     try {
-      if (outcome === "installed") await replaceFile(output, source);
-      else await rejects(replaceFile(output, source), { safeCode: "replacement" });
+      if (outcome === "installed") await replaceFile(output, source, () => {});
+      else await rejects(replaceFile(output, source, () => {}), { safeCode: "replacement" });
       equal(host.entries.get(source)?.sddl, inherited);
       equal(host.entries.get(source)?.bytes.toString(), outcome === "installed" ? "replacement" : "original");
       deepEqual(host.moves, [{ source: output, destination: staged, flags: 0 }]);
@@ -318,7 +318,7 @@ test("a Windows host never falls back to POSIX file operations for non-drive pat
       throws(() => checkNoSymlinks(path), { safeCode: "unsafe-path" });
       await rejects(ensurePrivateDirectory(path), { safeCode: "unsafe-path" });
       await rejects(copyPrivateFile(path, path), { safeCode: "unsafe-path" });
-      await rejects(replaceFile("C:\\output.pdf", path), { safeCode: "unsafe-path" });
+      await rejects(replaceFile("C:\\output.pdf", path, () => {}), { safeCode: "unsafe-path" });
     }
     equal(calls, 0);
   } finally {
