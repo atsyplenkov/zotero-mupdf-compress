@@ -110,6 +110,9 @@ def main() -> int:
                 print(problem, file=sys.stderr)
             return 1
 
+        for path in ("bootstrap.js", "content/scripts/mupdf-compress.js"):
+            require(path in names and bool(read(path).strip()), f"Missing or empty startup script: {path}")
+
         manifest = json.loads(read("manifest.json"))
         zotero = manifest.get("applications", {}).get("zotero", {})
         require(manifest.get("manifest_version") == 2, "manifest_version must be 2")

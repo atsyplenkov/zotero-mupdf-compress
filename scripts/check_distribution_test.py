@@ -50,6 +50,19 @@ class DistributionTests(unittest.TestCase):
         result, output = self.check()
         self.assertEqual(result, 0, output)
 
+    def test_requires_nonempty_startup_scripts(self):
+        for path in ("bootstrap.js", "content/scripts/mupdf-compress.js"):
+            original = self.files.pop(path)
+            for state in ("missing", "empty"):
+                with self.subTest(path=path, state=state):
+                    if state == "empty":
+                        self.files[path] = b""
+                    result, output = self.check()
+                    self.assertEqual(result, 1, output)
+                    self.assertIn(path, output)
+                    self.assertNotIn("update_hash", output)
+            self.files[path] = original
+
     def test_windows_checkout_preserves_recorded_native_build_inputs(self):
         record = json.loads(self.files["native/linux-x86_64/build-record.json"])
         paths = ["addon/native/session-lock.c", *record["buildInputs"]]
