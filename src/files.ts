@@ -91,9 +91,9 @@ export async function ensurePrivateDirectory(
   });
 }
 
-export async function copyPrivateFile(source: string, destination: string): Promise<void> {
+export async function copyPrivateFile(source: string, destination: string, purpose: "backup" | "restore" = "backup"): Promise<void> {
   if (windowsFileSystem(destination)) {
-    await copyWindowsPrivateFile(source, destination);
+    await copyWindowsPrivateFile(source, destination, purpose);
     return;
   }
   await IOUtils.copy(source, destination, { noOverwrite: true });

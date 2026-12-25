@@ -126,14 +126,16 @@ async function checkPrivateCopy(outcome: string) {
     } } },
   });
   try {
-    if (outcome === "success") await copyPrivateFile(source, output);
+    if (outcome === "restore") await copyPrivateFile(source, output, "restore");
+    else if (outcome === "success") await copyPrivateFile(source, output);
     else await rejects(copyPrivateFile(source, output), {
       safeCode: ["collision", "short write"].includes(outcome) ? "backup" : "windows-security-unavailable",
     });
     equal(host.live.size, 0);
     const copied = host.entries.get(output);
     if (outcome === "collision") return equal(copied?.bytes.toString(), "existing");
-    equal(copied?.sddl, `O:${host.sid}D:P(A;;FA;;;${host.sid})`);
+    const owner = outcome === "restore" ? "S-1-5-32-544" : host.sid;
+    equal(copied?.sddl, `O:${owner}D:P(A;;FA;;;${host.sid})`);
     if (["ReadFile", "WriteFile"].includes(outcome)) return equal(copied?.bytes.length, 0);
     const partial = ["delay", "short write"].includes(outcome);
     deepEqual(copied?.bytes, partial ? bytes.subarray(0, -1) : bytes);
@@ -146,7 +148,7 @@ async function checkPrivateCopy(outcome: string) {
   }
 }
 
-for (const outcome of ["success", "collision", "ReadFile", "WriteFile", "short write", "delay", "close output"]) {
+for (const outcome of ["success", "restore", "collision", "ReadFile", "WriteFile", "short write", "delay", "close output"]) {
   test(`Windows creates private backups and releases copy resources: ${outcome}`, () => checkPrivateCopy(outcome));
 }
 

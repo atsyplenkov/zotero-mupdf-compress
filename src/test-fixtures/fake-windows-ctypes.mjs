@@ -50,6 +50,7 @@ export function windowsCtypes({ replaceFails = false, failAt = "" } = {}) {
     },
     cast(value, target) {
       if (target?.name === "TOKEN_USER") return { contents: { User: { Sid: pointer(sid) } } };
+      if (target?.name === "TOKEN_OWNER") return { contents: { Owner: pointer("S-1-5-32-544") } };
       return value;
     },
     open(library) {
@@ -86,7 +87,7 @@ export function windowsCtypes({ replaceFails = false, failAt = "" } = {}) {
             },
             WriteFile(handle, buffer, length, written) {
               const entry = entries.get(handle.value);
-              entry.privateBeforeWrite = entry.sddl === `O:${sid}D:P(A;;FA;;;${sid})`;
+              entry.privateBeforeWrite = entry.sddl.endsWith(`D:P(A;;FA;;;${sid})`);
               written.value = failAt === "short write" ? length - 1 : length;
               entry.bytes = Buffer.concat([entry.bytes, Buffer.from(buffer.subarray(0, written.value))]);
               return 1;
@@ -106,7 +107,7 @@ export function windowsCtypes({ replaceFails = false, failAt = "" } = {}) {
             GetCurrentProcess: () => pointer("process"),
             OpenProcessToken(_process, _access, output) { acquire(output).value = "token"; return 1; },
             GetTokenInformation(_token, _kind, _buffer, _size, size) { size.value = 32; return 1; },
-            ConvertSidToStringSidW(_sid, output) { acquire(output).value = sid; return 1; },
+            ConvertSidToStringSidW(input, output) { acquire(output).value = input.value; return 1; },
             ConvertStringSecurityDescriptorToSecurityDescriptorW(input, _revision, output) {
               acquire(output).value = input;
               return 1;

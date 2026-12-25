@@ -472,7 +472,7 @@ async function runOperation(item: Zotero.Item | null, action: Action, task = new
     verifyBackup(previous);
     outputDir = await prepareOutputDirectory(path);
     output = join(outputDir, "output.pdf");
-    await copyPrivateFile(previous.backupPath, output);
+    await copyPrivateFile(previous.backupPath, output, "restore");
     if (fileHash(output) !== previous.originalHash) fail("backup-invalid");
     requireLock();
     if (sharedReaderOpen(path, item)) fail("open");

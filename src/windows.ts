@@ -107,11 +107,12 @@ export function checkWindowsPath(path: string, allowMissing: boolean): string | 
   });
 }
 
-function privateSecurity(ctypes: any, kernel: any, security: any, defer: Defer, inheritance: "OICI" | "") {
+function privateSecurity(ctypes: any, kernel: any, security: any, defer: Defer, purpose: "directory" | "backup" | "restore") {
   const { voidptr_t: ptr, uint32_t: dword, int32_t: bool, winapi_abi: abi } = ctypes;
   const files = fileBindings(ctypes, kernel, defer);
   const sidAttributes = ctypes.StructType("SID_AND_ATTRIBUTES", [{ Sid: ptr }, { Attributes: dword }]);
   const tokenUser = ctypes.StructType("TOKEN_USER", [{ User: sidAttributes }]);
+  const tokenOwner = ctypes.StructType("TOKEN_OWNER", [{ Owner: ptr }]);
   const securityAttributes = ctypes.StructType("SECURITY_ATTRIBUTES", [
     { nLength: dword }, { lpSecurityDescriptor: ptr }, { bInheritHandle: bool },
   ]);
@@ -128,19 +129,28 @@ function privateSecurity(ctypes: any, kernel: any, security: any, defer: Defer, 
   const token = ptr();
   if (!openToken(currentProcess(), 8, token.address())) fail("windows-security-unavailable");
   files.own(token);
-  const size = dword();
-  tokenInfo(token, 1, null, 0, size.address());
-  if (!size.value) fail("windows-security-unavailable");
-  const bytes = ctypes.ArrayType(ctypes.uint8_t, Number(size.value))();
-  if (!tokenInfo(token, 1, bytes, size.value, size.address())) fail("windows-security-unavailable");
-  const user = ctypes.cast(bytes.address(), tokenUser.ptr).contents;
-  const sidText = ctypes.jschar.ptr();
-  defer(() => free(sidText));
-  if (!sidString(user.User.Sid, sidText.address())) fail("windows-security-unavailable");
-  const sid = sidText.readString();
+  function tokenSid(kind: "user" | "owner"): string {
+    const infoClass = kind === "user" ? 1 : 4;
+    const size = dword();
+    tokenInfo(token, infoClass, null, 0, size.address());
+    if (!size.value) fail("windows-security-unavailable");
+    const bytes = ctypes.ArrayType(ctypes.uint8_t, Number(size.value))();
+    if (!tokenInfo(token, infoClass, bytes, size.value, size.address())) fail("windows-security-unavailable");
+    const value = kind === "user" ? ctypes.cast(bytes.address(), tokenUser.ptr).contents.User.Sid
+      : ctypes.cast(bytes.address(), tokenOwner.ptr).contents.Owner;
+    const text = ctypes.jschar.ptr();
+    defer(() => free(text));
+    if (!sidString(value, text.address())) fail("windows-security-unavailable");
+    return text.readString();
+  }
+  const sid = tokenSid("user");
+  // Match the engine-created PDF's token owner on Revert. A different owner
+  // can cause ReplaceFileW to add an explicit grant for the previous owner.
+  const owner = purpose === "restore" ? tokenSid("owner") : sid;
+  const inheritance = purpose === "directory" ? "OICI" : "";
   const descriptor = ptr();
   defer(() => free(descriptor));
-  if (!parseDescriptor(`O:${sid}D:P(A;${inheritance};FA;;;${sid})`, 1, descriptor.address(), null) ||
+  if (!parseDescriptor(`O:${owner}D:P(A;${inheritance};FA;;;${sid})`, 1, descriptor.address(), null) ||
       descriptor.isNull()) fail("windows-security-unavailable");
   const attributes = securityAttributes();
   attributes.nLength = securityAttributes.size;
@@ -172,7 +182,7 @@ export function ensureWindowsPrivateDirectory(path: string, options: WindowsPriv
     const dword = ctypes.uint32_t;
     const winapi = ctypes.winapi_abi;
     const BOOL = ctypes.int32_t;
-    const { attributes, securityAttributes, descriptor, free } = privateSecurity(ctypes, kernel, security, defer, "OICI");
+    const { attributes, securityAttributes, descriptor, free } = privateSecurity(ctypes, kernel, security, defer, "directory");
     const stringDescriptor = security.declare("ConvertSecurityDescriptorToStringSecurityDescriptorW", winapi,
       BOOL, ptr, dword, dword, ctypes.jschar.ptr.ptr, dword.ptr);
     const getSecurity = security.declare("GetNamedSecurityInfoW", winapi, dword,
@@ -211,7 +221,7 @@ export function ensureWindowsPrivateDirectory(path: string, options: WindowsPriv
 
 // A backup is created with its final ACL before any document bytes are written.
 // The source and destination stay open without write/delete sharing during copy.
-export async function copyWindowsPrivateFile(source: string, destination: string): Promise<void> {
+export async function copyWindowsPrivateFile(source: string, destination: string, purpose: "backup" | "restore"): Promise<void> {
   checkWindowsPath(source, false);
   checkWindowsPath(destination, true);
   const parent = destination.slice(0, destination.lastIndexOf("\\"));
@@ -221,7 +231,7 @@ export async function copyWindowsPrivateFile(source: string, destination: string
     const dword = ctypes.uint32_t;
     const bool = ctypes.int32_t;
     const abi = ctypes.winapi_abi;
-    const { files, attributes } = privateSecurity(ctypes, kernel, security, defer, "");
+    const { files, attributes } = privateSecurity(ctypes, kernel, security, defer, purpose);
     const read = kernel.declare("ReadFile", abi, bool, ptr, ptr, dword, dword.ptr, ptr);
     const write = kernel.declare("WriteFile", abi, bool, ptr, ptr, dword, dword.ptr, ptr);
     const input = files.open(source, 0x80000000, 1, null, 3, "backup");
