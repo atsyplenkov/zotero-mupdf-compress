@@ -187,7 +187,11 @@ XPI, and lock tests use the production helper extracted from the candidate.
 After uploading the candidate, the workflow launches Zotero 11.0 and 10.0.11
 headlessly with that XPI and a separate test driver in fresh profiles. It runs the
 Compress and Revert queues on a synthetic stored PDF and checks the restored
-SHA-256. Inspect `windows-zotero-diagnostics` for startup snapshots, queue
+SHA-256. For linked PDFs with inherited, protected and mixed permissions, the
+driver uses the separate test host to compare the owner, group and access
+rules before compression, after Compress and after Revert. Zotero performs
+both operations through the extension's Gecko binding.
+Inspect `windows-zotero-diagnostics` for startup snapshots, queue
 messages and debug logs, including on failure. Check the smoke step itself:
 the candidate artifact can exist even if integration fails. The runner uses
 Windows Server 2022, not Windows 11.
