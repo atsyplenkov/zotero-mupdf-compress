@@ -107,7 +107,8 @@ async function runSmoke() {
           value += chunk;
         }
         if ((await proc.wait()).exitCode !== 0 || !value) throw new Error("Cannot read attachment ACL");
-        return value;
+        // ReplaceFileW can mark a DACL as auto-inherited. Keep protection and every ACE flag.
+        return value.replace(/D:(P?)AI\(/, "D:$1(");
       };
       for (const kind of ["inherited", "protected", "mixed"]) {
         const attachment = await link(`${kind}.pdf`);
