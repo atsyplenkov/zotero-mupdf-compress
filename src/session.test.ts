@@ -400,6 +400,122 @@ test("linked attachments share file protection but only the owner can Revert", {
   });
 });
 
+for (const stored of [true, false]) {
+  test(`Revert resumes incomplete work for a ${stored ? "stored" : "linked"} attachment`, { skip: process.platform !== "linux" }, async () => {
+    await withSessionHost(async (folder) => {
+      const original = Buffer.concat([await readFile(new URL("./test-fixtures/unicode-metadata.pdf", import.meta.url)), Buffer.alloc(4096, 32)]);
+      const path = join(folder, "paper.pdf");
+      await writeFile(path, original);
+      const effects: string[] = [];
+      let failure = "";
+      function attempt(step: string) {
+        effects.push(step);
+        if (failure === step) throw new Error(step);
+      }
+      const item = {
+        id: 1, libraryID: 1, key: "ABC", attachmentContentType: "application/pdf",
+        isAttachment: () => true, isStoredFileAttachment: () => stored, isLinkedFileAttachment: () => !stored,
+        isEditable: () => true, getFilePathAsync: async () => path,
+        saveTx: async () => attempt("save"),
+      };
+      Object.assign(Zotero, {
+        Reader: { _readers: [] },
+        Notifier: { trigger: async () => attempt("refresh") },
+      });
+      const api = operation.createOperation(nativeDirectory);
+      try {
+        await api.ready;
+        equal((await api.compress(item)).code, "success");
+        effects.length = 0;
+        let { backupPath } = api.snapshot().records[0];
+        const remove = IOUtils.remove;
+        IOUtils.move = async (source, dest) => {
+          effects.push("move");
+          await rename(source, dest);
+        };
+        IOUtils.remove = async (file) => {
+          if (file === backupPath) attempt("remove");
+          await remove(file);
+        };
+        async function incomplete(step: string, message: RegExp, expected: string[]) {
+          failure = step;
+          const partial = await api.revert(item);
+          equal(partial.code, "partial");
+          equal(partial.changed, step === (stored ? "save" : "refresh"));
+          match(queueMessage({ kind: "done", result: resultFromOutcome(partial) }, "Revert"), message);
+          deepEqual(await readFile(path), original);
+          deepEqual(await readFile(backupPath), original);
+          equal((await api.compress(item)).code, "repeated");
+          deepEqual(effects, expected);
+        }
+        if (stored) await incomplete("save", /metadata/i, ["move", "save"]);
+        const notified = stored ? ["move", "save", "save", "refresh"] : ["move", "refresh"];
+        await incomplete("refresh", /refresh/i, notified);
+        const expected = [...notified, "refresh", "remove"];
+        await incomplete("remove", /cleanup.*pending/i, expected);
+
+        failure = "";
+        const retry = await api.revert(item);
+        equal(retry.code, "success");
+        equal(retry.changed, false);
+        deepEqual(effects, [...expected, "remove"]);
+        deepEqual(await readFile(path), original);
+        equal(existsSync(backupPath), false);
+        deepEqual(api.snapshot().records, []);
+        equal((await api.compress(item)).code, "success");
+
+        backupPath = api.snapshot().records[0].backupPath;
+        const compressed = await readFile(path);
+        effects.length = 0;
+        const stream = Components.classes["@mozilla.org/network/file-input-stream;1"];
+        const create = stream.createInstance;
+        IOUtils.move = async (source, dest) => {
+          effects.push("move");
+          await rename(source, dest);
+          stream.createInstance = () => { throw new Error("unreadable"); };
+          throw new Error("move failed after installation");
+        };
+        const uncertain = await api.revert(item);
+        equal(uncertain.code, "uncertain");
+        match(queueMessage({ kind: "done", result: resultFromOutcome(uncertain) }, "Revert"), /could not be verified/i);
+        deepEqual(await readFile(path), original);
+        equal((await api.revert(item)).code, "uncertain");
+        stream.createInstance = create;
+        const other = join(folder, "other.pdf");
+        await writeFile(other, compressed);
+        item.getFilePathAsync = async () => other;
+        equal((await api.revert(item)).code, "revert-changed");
+        deepEqual(await readFile(other), compressed);
+        item.getFilePathAsync = async () => path;
+        await writeFile(path, "external edit");
+        equal((await api.revert(item)).code, "uncertain");
+        equal(await readFile(path, "utf8"), "external edit");
+        equal((await api.compress(item)).code, "unresolved");
+        deepEqual(await readFile(backupPath), original);
+        deepEqual(effects, ["move"]);
+
+        await writeFile(path, original);
+        failure = "refresh";
+        const reconciled = await api.revert(item);
+        equal(reconciled.code, "partial");
+        equal(reconciled.changed, false);
+        match(queueMessage({ kind: "done", result: resultFromOutcome(reconciled) }, "Revert"), /refresh/i);
+        deepEqual(effects, stored ? ["move", "save", "refresh"] : ["move", "refresh"]);
+        deepEqual(await readFile(path), original);
+        deepEqual(await readFile(backupPath), original);
+        failure = "";
+        equal((await api.revert(item)).code, "success");
+        deepEqual(effects, stored ? ["move", "save", "refresh", "refresh", "remove"] : ["move", "refresh", "refresh", "remove"]);
+        deepEqual(await readFile(path), original);
+        equal(existsSync(backupPath), false);
+        deepEqual(api.snapshot().records, []);
+      } finally {
+        await operation.releaseOperation();
+      }
+    });
+  });
+}
+
 test("Compress and Revert respect Zotero file-edit permissions throughout a session", { skip: process.platform !== "linux" }, async (t) => {
   await withSessionHost(async (folder) => {
     const original = Buffer.concat([await readFile(new URL("./test-fixtures/unicode-metadata.pdf", import.meta.url)), Buffer.alloc(4096, 32)]);

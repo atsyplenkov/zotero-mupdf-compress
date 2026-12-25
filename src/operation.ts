@@ -6,7 +6,7 @@ import { attachmentPath, checkNoSymlinks, copyPrivateFile, ensurePrivateDirector
 import { classifyMove, planCompress, planRevert, reconcileUnverified, type LiveHash } from "./recovery";
 import { type Lock, cleanSession, initSession, releaseLock } from "./session";
 import { eligible } from "./target";
-import { RECOVERY_SENTENCE, type Action, type OperationApi, type Outcome, type SessionRecord, type StartupDiagnostic, type UntouchedCode } from "./types";
+import { RECOVERY_SENTENCE, type Action, type OperationApi, type Outcome, type RestoredRecord, type SessionRecord, type StartupDiagnostic, type UntouchedCode } from "./types";
 
 export type { OperationApi } from "./types";
 
@@ -106,11 +106,14 @@ async function hook(name: string, context: Record<string, unknown>): Promise<voi
   }
 }
 
-async function metadata(item: Zotero.Item): Promise<void> {
+async function saveMetadata(item: Zotero.Item): Promise<void> {
   if (item.isStoredFileAttachment()) {
     item.attachmentSyncState = "to_upload";
     await item.saveTx({ skipNotifier: true, skipSelect: true, skipDateModifiedUpdate: true });
   }
+}
+
+async function refresh(item: Zotero.Item): Promise<void> {
   await item.getFilePathAsync();
   await Zotero.Notifier.trigger("refresh", "item", item.id);
 }
@@ -190,57 +193,63 @@ async function moveIntoPlace(item: Zotero.Item, path: string, output: string, be
   return classifyMove(beforeHash, intendedHash, readLive(path));
 }
 
-async function finishMetadata(
-  record: Extract<SessionRecord, { phase: "restored-awaiting-metadata" }>,
-  item: Zotero.Item,
-  beforeBytes: number | null,
-): Promise<Outcome> {
-  const stage = "Reverting";
+function verifyBackup(record: SessionRecord): void {
   try {
     if (fileHash(record.backupPath) !== record.originalHash) fail("backup-invalid");
   } catch (error) {
     if (!(error as { safeCode?: string }).safeCode) fail("backup-invalid");
     throw error;
   }
-  requireLock();
-  if (!(await currentMatches(item, record.path, record.originalHash))) fail("revert-changed");
-  try {
-    await metadata(item);
-  } catch (error) {
-    const code = (error as { safeCode?: string }).safeCode || "";
-    if (code === "revert-changed" || code === "lock-unavailable") throw error;
-    const before = beforeBytes ?? record.originalSize;
-    return {
-      code: "partial",
-      changed: false,
-      message: RECOVERY_SENTENCE.restoredMetadataIncomplete,
-      stage,
-      beforeBytes: before,
-      producedBytes: record.originalSize,
-    };
+}
+
+function restoredRecord(record: SessionRecord): RestoredRecord {
+  const { id, libraryID, key, path, backupPath, originalHash, originalSize } = record;
+  return { id, libraryID, key, path, backupPath, originalHash, originalSize, phase: "restored", next: "metadata" };
+}
+
+async function resumeRevert(
+  record: RestoredRecord,
+  item: Zotero.Item,
+  beforeBytes: number | null,
+  changed: boolean,
+): Promise<Outcome> {
+  remember(record);
+  if (!changed) {
+    verifyBackup(record);
+    if (!(await currentMatches(item, record.path, record.originalHash))) fail("revert-changed");
+    requireLock();
+  }
+  const result = {
+    stage: "Reverting", changed,
+    beforeBytes: beforeBytes ?? record.originalSize,
+    producedBytes: record.originalSize,
+  };
+  if (record.next === "metadata") {
+    try {
+      await saveMetadata(item);
+    } catch {
+      return { ...result, code: "partial", message: RECOVERY_SENTENCE.restoredMetadataIncomplete };
+    }
+    record = { ...record, next: "refresh" };
+    remember(record);
+  }
+  if (record.next === "refresh") {
+    try {
+      await refresh(item);
+    } catch {
+      return { ...result, code: "partial", message: RECOVERY_SENTENCE.restoredRefreshIncomplete };
+    }
+    remember({ ...record, next: "cleanup" });
   }
   try {
+    requireLock();
+    checkNoSymlinks(record.backupPath);
     await IOUtils.remove(record.backupPath);
   } catch {
-    const before = beforeBytes ?? record.originalSize;
-    return {
-      code: "partial",
-      changed: false,
-      message: RECOVERY_SENTENCE.metadataDoneBackupRemains,
-      stage,
-      beforeBytes: before,
-      producedBytes: record.originalSize,
-    };
+    return { ...result, code: "partial", message: RECOVERY_SENTENCE.metadataDoneBackupRemains };
   }
   dropRecord(record.id);
-  return {
-    code: "success",
-    changed: false,
-    message: "Original PDF restored. The remaining metadata update is now complete.",
-    stage,
-    beforeBytes: beforeBytes ?? record.originalSize,
-    producedBytes: (await byteSize(record.path)) ?? record.originalSize,
-  };
+  return { ...result, code: "success", message: "Original PDF restored." };
 }
 
 async function applyMove(
@@ -251,7 +260,6 @@ async function applyMove(
   beforeHash: string,
   intendedHash: string,
   beforeBytes: number | null,
-  producedBytes: number,
 ): Promise<Outcome> {
   const stage = action === "Compress" ? "Replacing" : "Reverting";
   const moved = await moveIntoPlace(item, record.path, output, beforeHash, intendedHash);
@@ -273,7 +281,8 @@ async function applyMove(
     const waiting: SessionRecord = { ...record, phase: "compressed-awaiting-metadata" };
     remember(waiting);
     try {
-      await metadata(item);
+      await saveMetadata(item);
+      await refresh(item);
     } catch {
       return {
         code: "partial",
@@ -295,50 +304,7 @@ async function applyMove(
       producedBytes: record.compressedSize,
     };
   }
-  const restored: SessionRecord = {
-    phase: "restored-awaiting-metadata",
-    id: record.id,
-    libraryID: record.libraryID,
-    key: record.key,
-    path: record.path,
-    backupPath: record.backupPath,
-    originalHash: record.originalHash,
-    originalSize: record.originalSize,
-  };
-  remember(restored);
-  try {
-    await metadata(item);
-  } catch {
-    return {
-      code: "partial",
-      changed: true,
-      message: RECOVERY_SENTENCE.restoredIncomplete,
-      stage,
-      beforeBytes: beforeBytes ?? record.compressedSize,
-      producedBytes,
-    };
-  }
-  try {
-    await IOUtils.remove(record.backupPath);
-  } catch {
-    return {
-      code: "partial",
-      changed: true,
-      message: RECOVERY_SENTENCE.metadataDoneBackupRemains,
-      stage,
-      beforeBytes: beforeBytes ?? record.compressedSize,
-      producedBytes,
-    };
-  }
-  dropRecord(record.id);
-  return {
-    code: "success",
-    changed: true,
-    message: "Original PDF restored.",
-    stage,
-    beforeBytes: beforeBytes ?? record.compressedSize,
-    producedBytes: (await byteSize(record.path)) ?? producedBytes,
-  };
+  return resumeRevert(restoredRecord(record), item, beforeBytes ?? record.compressedSize, true);
 }
 
 async function runOperation(item: Zotero.Item | null, action: Action): Promise<Outcome> {
@@ -456,15 +422,14 @@ async function runOperation(item: Zotero.Item | null, action: Action): Promise<O
         compressedHash: intendedHash,
         compressedSize,
       };
-      return await applyMove("Compress", item, record, output, beforeHash, intendedHash, beforeBytes, compressedSize);
+      return await applyMove("Compress", item, record, output, beforeHash, intendedHash, beforeBytes);
     }
 
     if (!previous) return untouched("no-record", "Revert is unavailable: no successful compression is recorded for this attachment in this Zotero session. The attachment was not changed.", false, stage, beforeBytes);
 
-    if (plan.kind === "finish-metadata") {
-      if (previous.phase !== "restored-awaiting-metadata") fail("revert-changed");
+    if (plan.kind === "resume") {
       if (path !== previous.path) fail("revert-changed");
-      return await finishMetadata(previous, item, beforeBytes);
+      return await resumeRevert(plan.record, item, beforeBytes, false);
     }
 
     if (plan.kind === "reconcile") {
@@ -487,18 +452,7 @@ async function runOperation(item: Zotero.Item | null, action: Action): Promise<O
         return untouched("replacement-unchanged", "File replacement failed. The attachment bytes were verified unchanged.", false, "Reverting", beforeBytes);
       }
       if (previous.intended === "restored" && klass.kind === "intended-landed") {
-        const restored: SessionRecord = {
-          phase: "restored-awaiting-metadata",
-          id: previous.id,
-          libraryID: previous.libraryID,
-          key: previous.key,
-          path: previous.path,
-          backupPath: previous.backupPath,
-          originalHash: previous.originalHash,
-          originalSize: previous.originalSize,
-        };
-        remember(restored);
-        return await finishMetadata(restored, item, beforeBytes);
+        return await resumeRevert(restoredRecord(previous), item, beforeBytes, false);
       }
       const ready: SessionRecord = { ...previous, phase: "compressed-awaiting-metadata" };
       remember(ready);
@@ -507,12 +461,7 @@ async function runOperation(item: Zotero.Item | null, action: Action): Promise<O
 
     if (previous.phase !== "compressed" && previous.phase !== "compressed-awaiting-metadata") fail("revert-changed");
     if (path !== previous.path || fileHash(path) !== previous.compressedHash) fail("revert-changed");
-    try {
-      if (fileHash(previous.backupPath) !== previous.originalHash) fail("backup-invalid");
-    } catch (error) {
-      if (!(error as { safeCode?: string }).safeCode) fail("backup-invalid");
-      throw error;
-    }
+    verifyBackup(previous);
     outputDir = await prepareOutputDirectory(path);
     output = join(outputDir, "output.pdf");
     await copyPrivateFile(previous.backupPath, output);
@@ -520,7 +469,7 @@ async function runOperation(item: Zotero.Item | null, action: Action): Promise<O
     requireLock();
     if (sharedReaderOpen(path, item)) fail("open");
     if (!(await currentMatches(item, path, previous.compressedHash))) fail("revert-changed");
-    return await applyMove("Revert", item, previous, output, previous.compressedHash, previous.originalHash, beforeBytes, previous.originalSize);
+    return await applyMove("Revert", item, previous, output, previous.compressedHash, previous.originalHash, beforeBytes);
   } catch (error) {
     const code = (error as { safeCode?: string }).safeCode || "";
     logFailure(error, code);

@@ -37,7 +37,8 @@ test("the next action is the record phase", () => {
   equal(planRevert(compressed).kind, "restore");
   equal(planRevert({ ...compressed, phase: "compressed-awaiting-metadata" }).kind, "restore");
   equal(planRevert({
-    phase: "restored-awaiting-metadata",
+    phase: "restored",
+    next: "metadata",
     id: compressed.id,
     libraryID: 1,
     key: "ABC",
@@ -45,7 +46,7 @@ test("the next action is the record phase", () => {
     backupPath: compressed.backupPath,
     originalHash: "original",
     originalSize: 100000,
-  }).kind, "finish-metadata");
+  }).kind, "resume");
   equal(planRevert({ ...compressed, phase: "replacement-unverified", intended: "compressed" }).kind, "reconcile");
 });
 

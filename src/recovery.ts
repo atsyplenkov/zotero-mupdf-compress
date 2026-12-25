@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 
-import type { SessionRecord } from "./types.ts";
+import type { RestoredRecord, SessionRecord } from "./types.ts";
 
 export type LiveHash = { kind: "read"; hash: string } | { kind: "unreadable" };
 
@@ -15,7 +15,7 @@ export type CompressPlan = { kind: "proceed" } | { kind: "stop"; code: "repeated
 
 export type RevertPlan =
   | { kind: "stop"; code: "no-record" }
-  | { kind: "finish-metadata" }
+  | { kind: "resume"; record: RestoredRecord }
   | { kind: "reconcile" }
   | { kind: "restore" };
 
@@ -55,8 +55,8 @@ export function planCompress(record: SessionRecord | null): CompressPlan {
 export function planRevert(record: SessionRecord | null): RevertPlan {
   if (!record) return { kind: "stop", code: "no-record" };
   switch (record.phase) {
-    case "restored-awaiting-metadata":
-      return { kind: "finish-metadata" };
+    case "restored":
+      return { kind: "resume", record };
     case "replacement-unverified":
       return { kind: "reconcile" };
     case "compressed":

@@ -5,10 +5,10 @@ export type Action = "Compress" | "Revert";
 export const RECOVERY_SENTENCE = {
   replacedIncomplete:
     "The PDF was replaced, but the remaining operation failed. The verified original backup and session recovery record were retained.",
-  restoredIncomplete:
-    "The PDF was restored, but the remaining operation failed. The verified original backup and session recovery record were retained.",
+  restoredRefreshIncomplete:
+    "The original PDF was restored, but Zotero could not refresh the attachment. The session backup was retained. Retry Revert to refresh it.",
   metadataDoneBackupRemains:
-    "The metadata update is complete, but the session backup could not be removed. The recovery record was retained.",
+    "The original PDF was restored and Zotero was updated. Only backup cleanup is pending. Retry Revert to remove the session backup.",
   restoredMetadataIncomplete:
     "The original PDF remains restored, but the remaining metadata update could not be completed. The verified original backup and session recovery record were retained.",
   unverified:
@@ -35,10 +35,15 @@ type CompressedFacts = HeldBackup & {
   compressedSize: number;
 };
 
+export type RestoredRecord = HeldBackup & {
+  phase: "restored";
+  next: "metadata" | "refresh" | "cleanup";
+};
+
 export type SessionRecord =
   | (CompressedFacts & { phase: "compressed" })
   | (CompressedFacts & { phase: "compressed-awaiting-metadata" })
-  | (HeldBackup & { phase: "restored-awaiting-metadata" })
+  | RestoredRecord
   | (CompressedFacts & { phase: "replacement-unverified"; intended: "compressed" | "restored" });
 
 export interface OutcomeBase {
