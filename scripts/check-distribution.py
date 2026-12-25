@@ -8,6 +8,7 @@ import zipfile
 from urllib.parse import urlsplit
 
 from native_manifest import verify_components
+from prepare_mupdf import PATCH
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
 XPI = REPO / ".scaffold/build/mu-pdf-compress.xpi"
@@ -22,6 +23,9 @@ REQUIRED = [
     "THIRD-PARTY.md",
     "BUILD-RECORD.md",
     "native/build-engine.sh",
+    "native/backport.patch",
+    "native/upstream.patch",
+    "source/scripts/prepare_mupdf.py",
     "native/linux.Dockerfile",
     "native/session-lock.c",
     "native/build-windows.ps1",
@@ -192,6 +196,37 @@ def main() -> int:
         require(components.get("source") == MUPDF_SOURCE, "components.json source URL differs from the pin")
         require(components.get("sourceSha256") == MUPDF_SHA256, "components.json source checksum differs from the pin")
         platforms = components["platforms"]
+        require(components.get("patch") == digests.get("patch") == PATCH, "manifest patch mismatch")
+        shared = {
+            "addon/native/upstream.patch": "native/upstream.patch",
+            "addon/native/backport.patch": "native/backport.patch",
+            "scripts/prepare_mupdf.py": "source/scripts/prepare_mupdf.py",
+        }
+        for path, entry in shared.items():
+            require(read(entry) == (REPO / path).read_bytes(), f"packaged build recipe differs: {path}")
+        for entry, key in (("native/upstream.patch", "upstreamSha256"), ("native/backport.patch", "sha256")):
+            require(hashlib.sha256(read(entry)).hexdigest() == PATCH[key], f"patch mismatch: {entry}")
+        records = {}
+        for platform, declaration in platforms.items():
+            entry = f"native/{platform}/build-record.json"
+            if entry not in names:
+                require(False, f"missing build record: {platform}")
+                continue
+            evidence = json.loads(read(entry))
+            records[platform] = evidence
+            require(evidence.get("source") == {"url": MUPDF_SOURCE, "sha256": MUPDF_SHA256},
+                    f"{platform} source mismatch")
+            require(evidence.get("patch") == PATCH and PATCH["command"] in evidence.get("commands", []),
+                    f"{platform} patch mismatch")
+            for path, packaged in shared.items():
+                require(evidence.get("buildInputs", {}).get(path) == hashlib.sha256(read(packaged)).hexdigest(),
+                        f"{platform} build recipe mismatch: {path}")
+            outputs = {item["name"]: item["sha256"] for item in declaration["files"]}
+            measurements = evidence.get("files", [])
+            label = declaration["os"] if declaration["os"] != "WINNT" else "Windows"
+            require(len(outputs) == len(measurements) and
+                    outputs == {item.get("name"): item.get("sha256") for item in measurements},
+                    f"{label} build record digest mismatch")
         for component in platforms["linux-x86_64"]["files"]:
             name = component["name"]
             if name in ("mutool", "session-lock"):
@@ -205,10 +240,9 @@ def main() -> int:
         require(MUPDF_SHA256 in source, "SOURCE.md does not state the pinned source checksum")
         record = read("BUILD-RECORD.md").decode()
         require("not" in record.lower(), "BUILD-RECORD.md does not state its limits")
-        build = json.loads(read("native/linux-x86_64/build-record.json"))
+        build = records["linux-x86_64"]
         require(build.get("schemaVersion") == 1 and build.get("platform") == "linux-x86_64", "invalid Linux build record")
         require(bool(re.fullmatch(r"[a-f0-9]{40}", build.get("sourceRevision", ""))), "build record has no source revision")
-        require(build.get("source") == {"url": MUPDF_SOURCE, "sha256": MUPDF_SHA256}, "build record source differs from the pin")
         require(build.get("helperSourceSha256") == hashlib.sha256(read("native/session-lock.c")).hexdigest(), "build record helper source mismatch")
         for path, entry in {
             "addon/native/build-engine.sh": "native/build-engine.sh",
@@ -226,7 +260,6 @@ def main() -> int:
         measured = {item["name"]: item for item in build.get("files", [])}
         require(set(measured) == {"mutool", "session-lock"}, "build record is missing executable measurements")
         for name, item in measured.items():
-            require(item.get("sha256") == digests.get(name), f"{name} build record digest mismatch")
             version = item.get("glibcMax", "")
             valid_version = bool(re.fullmatch(r"[0-9]+\.[0-9]+", version))
             require(valid_version and tuple(map(int, version.split("."))) <= (2, 35), f"{name} exceeds the glibc 2.35 target")
@@ -241,10 +274,9 @@ def main() -> int:
             require(windows_record in names, "missing Windows build record")
             require(windows_trace in names, "missing Windows build trace")
             if windows_record in names:
-                win_build = json.loads(read(windows_record))
+                win_build = records["windows-x86_64"]
                 require(win_build.get("schemaVersion") == 1 and win_build.get("platform") == "windows-x86_64", "invalid Windows build record")
                 require(bool(re.fullmatch(r"[a-f0-9]{40}", win_build.get("sourceRevision", ""))), "Windows build record has no source revision")
-                require(win_build.get("source") == {"url": MUPDF_SOURCE, "sha256": MUPDF_SHA256}, "Windows build record source differs from the pin")
                 require(win_build.get("helperSourceSha256") == hashlib.sha256(read("native/session-lock-windows.c")).hexdigest(), "Windows helper source mismatch")
                 for path, entry in {
                     "addon/native/build-windows.ps1": "native/build-windows.ps1",
@@ -261,9 +293,7 @@ def main() -> int:
                             ("runner", "runner_version", "os_version", "msbuild", "msvc", "sdk")), "Windows toolchain evidence is incomplete")
                 measurements = {item["name"]: item for item in win_build.get("files", [])}
                 require(set(measurements) == {"mutool.exe", "session-lock.exe"}, "Windows build measurements are incomplete")
-                win_files = {item["name"]: item for item in platforms["windows-x86_64"].get("files", [])}
                 for name, item in measurements.items():
-                    require(item.get("sha256") == win_files.get(name, {}).get("sha256"), f"Windows build record digest mismatch: {name}")
                     require(item.get("machine") == "AMD64", f"Windows build record has wrong architecture: {name}")
                     require(item.get("delayImports") == [], f"Windows build record has delay imports: {name}")
                     require(isinstance(item.get("needed"), list), f"Windows build record lacks imports: {name}")

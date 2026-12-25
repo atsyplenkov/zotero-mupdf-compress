@@ -185,6 +185,15 @@ class DistributionTests(unittest.TestCase):
         self.assertEqual(result, 1, output)
         self.assertIn("exceeds the glibc 2.35 target", output)
 
+    def test_rejects_disagreement_with_packaged_patch(self):
+        path = "native/linux-x86_64/build-record.json"
+        record = json.loads(self.files[path])
+        record["patch"] = {"sha256": "0" * 64}
+        self.files[path] = json.dumps(record).encode()
+        result, output = self.check()
+        self.assertEqual(result, 1, output)
+        self.assertIn("patch mismatch", output)
+
     def test_rejects_mismatched_helper_source(self):
         self.files["native/session-lock.c"] += b"\n/* changed source */\n"
         result, output = self.check()
@@ -215,6 +224,9 @@ class DistributionTests(unittest.TestCase):
         }
         self.files["native/components.json"] = json.dumps(components).encode()
         inputs = {
+            "addon/native/upstream.patch": "native/upstream.patch",
+            "addon/native/backport.patch": "native/backport.patch",
+            "scripts/prepare_mupdf.py": "source/scripts/prepare_mupdf.py",
             "addon/native/build-windows.ps1": "native/build-windows.ps1",
             "scripts/configure-windows-native.py": "source/scripts/configure-windows-native.py",
             "scripts/inspect-windows-native.py": "source/scripts/inspect-windows-native.py",
@@ -223,11 +235,12 @@ class DistributionTests(unittest.TestCase):
         build = {
             "schemaVersion": 1, "platform": "windows-x86_64", "sourceRevision": "a" * 40,
             "source": {"url": distribution.MUPDF_SOURCE, "sha256": distribution.MUPDF_SHA256},
+            "patch": components["patch"],
             "helperSourceSha256": hashlib.sha256(self.files["native/session-lock-windows.c"]).hexdigest(),
             "buildInputs": {key: hashlib.sha256(self.files[value]).hexdigest() for key, value in inputs.items()},
             "toolchain": {key: "test" for key in ("runner", "runner_version", "os_version", "msbuild", "msvc", "sdk")},
             "target": "Windows 10 x64", "runtime": "MSVC static CRT (/MT)",
-            "configuration": "test", "commands": ["test"], "files": measured,
+            "configuration": "test", "commands": [components["patch"]["command"], "test"], "files": measured,
         }
         self.files["native/windows-x86_64/build-record.json"] = json.dumps(build).encode()
         self.files["native/windows-x86_64/build-trace.txt"] = b"test trace"
@@ -236,6 +249,28 @@ class DistributionTests(unittest.TestCase):
         self.add_windows_candidate()
         result, output = self.check()
         self.assertEqual(result, 0, output)
+
+    def test_rejects_different_windows_backport(self):
+        self.add_windows_candidate()
+        path = "native/windows-x86_64/build-record.json"
+        build = json.loads(self.files[path])
+        build["patch"]["revision"] = "0" * 40
+        self.files[path] = json.dumps(build).encode()
+        result, output = self.check()
+        self.assertEqual(result, 1, output)
+        self.assertIn("windows-x86_64 patch mismatch", output)
+
+    def test_requires_exact_packaged_patches(self):
+        for path in ("native/upstream.patch", "native/backport.patch"):
+            original = self.files.pop(path)
+            for state in ("missing", "altered"):
+                with self.subTest(path=path, state=state):
+                    if state == "altered":
+                        self.files[path] = original + b"\n"
+                    result, output = self.check()
+                    self.assertEqual(result, 1, output)
+                    self.assertIn(path, output)
+            self.files[path] = original
 
     def test_rejects_case_insensitive_windows_component_collisions(self):
         self.add_windows_candidate()

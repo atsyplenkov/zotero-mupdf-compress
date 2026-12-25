@@ -1,6 +1,7 @@
 # Third-party notices
 
-This XPI bundles unmodified MuPDF 1.28.5 and a small session-lock helper. The
+This XPI bundles MuPDF 1.28.5 with the CVE-2026-112036 backport described
+in `SOURCE.md` and a small session-lock helper. The
 extension and the helper are AGPL-3.0-or-later; the full license text is in
 `LICENSE` at the root of this XPI.
 

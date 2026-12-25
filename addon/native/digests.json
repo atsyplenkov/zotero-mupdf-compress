@@ -1,6 +1,13 @@
 {
-  "mutool": "e8e0427f8a5598f777697820fe69b5c52e040dcb0db8e9395bbec6d7b951735b",
-  "session-lock": "8b47d059fb0f8202afa5ea20ca505ae7df6555272f9fb430d0f602b35ca5d944",
+  "mutool": "87717c1fabba0d5f230578b0b96be4ba7b96d9fc7ca3df3a6f3054073e6a8476",
+  "session-lock": "ca9615368340655d76906ad4a113a8d225ac38e50c2967d99b726b77feea0d70",
   "source": "https://casper.mupdf.com/downloads/archive/mupdf-1.28.5-source.tar.gz",
-  "sourceSha256": "98a5c10cda20c3992cdf76ff6b2a1149c32bd79cc796d3f703230b1185b7e934"
+  "sourceSha256": "98a5c10cda20c3992cdf76ff6b2a1149c32bd79cc796d3f703230b1185b7e934",
+  "patch": {
+    "revision": "3984925b660afb8a781ddf504021e91be1bc671e",
+    "upstreamSha256": "7afb3b043424f7e7c09d6c5e97706bd62cdcf7fae433392be28c8fcd4bf3ad7f",
+    "sha256": "67e0dca8ef8e3b51246b2a9454428e6bec3746626558aa6a2f86ff6a197cde1f",
+    "pdfXrefSha256": "1fd032f10b1b4e210895e9534a1be830149445580858e919fbe046d86bf585f7",
+    "command": "python scripts/prepare_mupdf.py <archive> <work-directory>"
+  }
 }

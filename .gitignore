@@ -6,6 +6,7 @@ docs/adr/*
 .local-test/
 
 /*.xpi
+/mupdf-1.28.5-source.tar.gz
 
 # Node and scaffold build output
 node_modules/

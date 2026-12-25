@@ -37,7 +37,7 @@ are not stable releases and need not have a version tag.
 
 ## MuPDF source
 
-The bundled `native/linux-x86_64/mutool` is built from unmodified MuPDF 1.28.5:
+All bundled `mutool` programs start from the original MuPDF 1.28.5 archive:
 
 - Archive: `https://casper.mupdf.com/downloads/archive/mupdf-1.28.5-source.tar.gz`
 - SHA-256: `98a5c10cda20c3992cdf76ff6b2a1149c32bd79cc796d3f703230b1185b7e934`
@@ -49,7 +49,37 @@ attach the archive to the release that carries the XPI. If an
 equivalent mirror is used instead, its directions must stay next to the XPI and
 the mirror must support equivalent copying.
 
-The archive is the MuPDF Corresponding Source; no MuPDF files were patched.
+### CVE-2026-112036 (Artifex bug 709768)
+
+Keep the archive together with the following files from this XPI:
+
+- `native/upstream.patch` is the [original Artifex patch](https://github.com/ArtifexSoftware/mupdf/commit/3984925b660afb8a781ddf504021e91be1bc671e.patch),
+  SHA-256 `7afb3b043424f7e7c09d6c5e97706bd62cdcf7fae433392be28c8fcd4bf3ad7f`.
+- `native/backport.patch` is the applied patch,
+  SHA-256 `67e0dca8ef8e3b51246b2a9454428e6bec3746626558aa6a2f86ff6a197cde1f`.
+
+The original hunk expects `list_len` and `list_cap` at line 4196. Version
+1.28.5 uses `len` and `max` at line 4180. With [maintainer approval](https://github.com/atsyplenkov/zotero-mupdf-compress/issues/34#issuecomment-8070695951)
+only the hunk location and surrounding context changed. The sole source change
+inserts `c->list = NULL;` after freeing the list in `free_char_list`.
+
+From the recorded repository revision, or with `source/scripts/prepare_mupdf.py`
+copied to `scripts/` and both patches copied to `addon/native/`, run with
+Python 3 and `tar` on PATH in a fresh directory:
+
+```sh
+mkdir work
+python3 scripts/prepare_mupdf.py mupdf-1.28.5-source.tar.gz work
+```
+
+The tool checks all three input hashes before extraction, refuses an existing
+source tree, checks the exact six context lines without offsets or fuzz, and
+verifies `work/mupdf-1.28.5-source/source/pdf/pdf-xref.c` against SHA-256
+`1fd032f10b1b4e210895e9534a1be830149445580858e919fbe046d86bf585f7`.
+Both recipes run this step themselves. Use fresh build directories for each run.
+
+### Native builds
+
 `native/build-engine.sh` verifies the SHA-256 before extracting, applies the
 flags recorded in `BUILD-RECORD.md`, and regenerates the Linux executables,
 `native/components.json`, `native/digests.json`, and the build records inside
@@ -78,10 +108,6 @@ native/adapter checks. Those adapter tests use a separate test-only helper and
 not Gecko's js-ctypes binding; the packaged helper is used for the native lock
 tests. The Windows target is Windows 10, not a claim that a Windows 10 machine
 or Zotero has been tested.
-
-The source patch requested by issue #34 is intentionally not included in this
-development slice. Final release requires rebuilding and retesting the agreed
-source and patches on all supported targets.
 
 ## Session-lock helper
 

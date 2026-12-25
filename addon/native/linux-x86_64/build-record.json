@@ -1,37 +1,48 @@
 {
   "schemaVersion": 1,
   "platform": "linux-x86_64",
-  "sourceRevision": "78f4f21dc134100fc54f3332827f2e6d4f575d09",
+  "sourceRevision": "5c18c299dd61bf791b983d619d6cfd1c657fab42",
   "source": {
     "url": "https://casper.mupdf.com/downloads/archive/mupdf-1.28.5-source.tar.gz",
     "sha256": "98a5c10cda20c3992cdf76ff6b2a1149c32bd79cc796d3f703230b1185b7e934"
   },
+  "patch": {
+    "revision": "3984925b660afb8a781ddf504021e91be1bc671e",
+    "upstreamSha256": "7afb3b043424f7e7c09d6c5e97706bd62cdcf7fae433392be28c8fcd4bf3ad7f",
+    "sha256": "67e0dca8ef8e3b51246b2a9454428e6bec3746626558aa6a2f86ff6a197cde1f",
+    "pdfXrefSha256": "1fd032f10b1b4e210895e9534a1be830149445580858e919fbe046d86bf585f7",
+    "command": "python scripts/prepare_mupdf.py <archive> <work-directory>"
+  },
   "helperSourceSha256": "538fe7eac08a4cf9e8f29cdc9931286b6af36189ed68b7b14bd0012dd9b210cc",
   "buildInputs": {
-    "addon/native/build-engine.sh": "4efe47bcf0c584ca0f1926fc3a49020d3da07208b7fb66fdad7e8bc429e2e02d",
+    "addon/native/build-engine.sh": "93aad9fd235b149bb58b075cc3365468122a6c95796fce785ff2bc017d8c610a",
     "addon/native/linux.Dockerfile": "a408f24ff085d36d95452646e488dbb94223bb11d12cd9719251f26b7a145922",
-    "scripts/inspect-linux-native.py": "7c99d97467e4fb1427d5c722a60d4dd552cb03618c623173f55b66ece3c25e16"
+    "scripts/inspect-linux-native.py": "7c99d97467e4fb1427d5c722a60d4dd552cb03618c623173f55b66ece3c25e16",
+    "scripts/prepare_mupdf.py": "a4f81accdfb4bcd5ac72013543cb7f03aa49f9c98b7cef941dae774f8e90ff9d",
+    "addon/native/upstream.patch": "7afb3b043424f7e7c09d6c5e97706bd62cdcf7fae433392be28c8fcd4bf3ad7f",
+    "addon/native/backport.patch": "67e0dca8ef8e3b51246b2a9454428e6bec3746626558aa6a2f86ff6a197cde1f"
   },
   "container": {
     "base": "ubuntu:22.04@sha256:076e7bf82319619f28dd0aa9c02ab34b055ad37100395b4f49a2ffba04fb5e11",
-    "imageId": "sha256:868b6b19c70ddce8812dcc8c0179124ec7454b54d2624512788cb8fa01cec3a0",
+    "imageId": "sha256:24043f6e1a3e943a39d604c20bfcf42520a9129e801377105562f90a75c0c16b",
     "osRelease": "PRETTY_NAME=\"Ubuntu 22.04.5 LTS\"\nNAME=\"Ubuntu\"\nVERSION_ID=\"22.04\"\nVERSION=\"22.04.5 LTS (Jammy Jellyfish)\"\nVERSION_CODENAME=jammy\nID=ubuntu\nID_LIKE=debian\nHOME_URL=\"https://www.ubuntu.com/\"\nSUPPORT_URL=\"https://help.ubuntu.com/\"\nBUG_REPORT_URL=\"https://bugs.launchpad.net/ubuntu/\"\nPRIVACY_POLICY_URL=\"https://www.ubuntu.com/legal/terms-and-policies/privacy-policy\"\nUBUNTU_CODENAME=jammy"
   },
   "toolchain": {
-    "cc": "cc (Ubuntu 11.4.0-1ubuntu1~22.04.3) 11.4.0",
-    "cxx": "c++ (Ubuntu 11.4.0-1ubuntu1~22.04.3) 11.4.0",
+    "cc": "cc (Ubuntu 11.4.0-1ubuntu1~22.04.5) 11.4.0",
+    "cxx": "c++ (Ubuntu 11.4.0-1ubuntu1~22.04.5) 11.4.0",
     "make": "GNU Make 4.3",
     "binutils": "GNU readelf (GNU Binutils for Ubuntu) 2.38",
-    "packages": "binutils=2.38-4ubuntu2.12\nbuild-essential=12.9ubuntu3\nca-certificates=20260816ubuntu0.22.04.2\ncurl=7.81.0-1ubuntu1.30\ng++=4:11.2.0-1ubuntu1\ngcc=4:11.2.0-1ubuntu1\nlibc6=2.35-0ubuntu3.15\nlibc6-dev=2.35-0ubuntu3.15\nmake=4.3-4.1build1\npython3=3.10.6-1~22.04.1"
+    "packages": "binutils=2.38-4ubuntu2.14\nbuild-essential=12.9ubuntu3\nca-certificates=20261130ubuntu0.22.04.1\ncurl=7.81.0-1ubuntu1.32\ng++=4:11.2.0-1ubuntu1\ngcc=4:11.2.0-1ubuntu1\nlibc6=2.35-0ubuntu3.20\nlibc6-dev=2.35-0ubuntu3.20\nmake=4.3-4.1build1\npython3=3.10.6-1~22.04.1"
   },
   "commands": [
+    "python scripts/prepare_mupdf.py <archive> <work-directory>",
     "make -C /work/.scaffold/native-build/build/mupdf-1.28.5-source -j4 build=release tools HAVE_X11=no HAVE_GLUT=no HAVE_LIBCRYPTO=no HAVE_CURL=no",
     "cc -std=c11 -O2 -Wall -Wextra -Werror /work/addon/native/session-lock.c -o /work/addon/native/linux-x86_64/session-lock"
   ],
   "files": [
     {
       "name": "mutool",
-      "sha256": "e8e0427f8a5598f777697820fe69b5c52e040dcb0db8e9395bbec6d7b951735b",
+      "sha256": "87717c1fabba0d5f230578b0b96be4ba7b96d9fc7ca3df3a6f3054073e6a8476",
       "glibcMax": "2.35",
       "glibcVersions": [
         "GLIBC_2.2.5",
@@ -57,7 +68,7 @@
     },
     {
       "name": "session-lock",
-      "sha256": "8b47d059fb0f8202afa5ea20ca505ae7df6555272f9fb430d0f602b35ca5d944",
+      "sha256": "ca9615368340655d76906ad4a113a8d225ac38e50c2967d99b726b77feea0d70",
       "glibcMax": "2.34",
       "glibcVersions": [
         "GLIBC_2.2.5",
