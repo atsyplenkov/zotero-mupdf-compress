@@ -4,8 +4,11 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
+import platform
 import subprocess
+import sys
 import tempfile
 import unittest
 import zipfile
@@ -15,6 +18,10 @@ SPEC = importlib.util.spec_from_file_location(
 )
 distribution = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(distribution)
+
+
+def artifact_identity(files):
+    return hashlib.sha256(json.dumps(files, separators=(",", ":")).encode()).hexdigest()
 
 
 class DistributionTests(unittest.TestCase):
@@ -49,6 +56,56 @@ class DistributionTests(unittest.TestCase):
     def test_accepts_complete_candidate(self):
         result, output = self.check()
         self.assertEqual(result, 0, output)
+        if sys.platform != "linux" or platform.machine() != "x86_64":
+            return
+        destination = Path(self.temporary.name) / "native"
+        manifest = destination.with_suffix(".json")
+        subprocess.run([
+            sys.executable, "scripts/extract-linux-candidate.py", "--manifest-output", manifest,
+            distribution.XPI, destination,
+        ], check=True, cwd=distribution.REPO)
+        self.check_runtime(MUPDF_NATIVE_MANIFEST=str(manifest), MUPDF_NATIVE_DIR=str(destination))
+
+    def check_runtime(self, **environment):
+        subprocess.run([
+            "node", "--test", "--test-reporter=dot",
+            "src/native-extraction.test.ts",
+        ], cwd=distribution.REPO, check=True, env={**os.environ, **environment})
+
+    def test_rejects_two_complete_sets_for_one_runtime(self):
+        components = json.loads(self.files["native/components.json"])
+        linux = components["platforms"]["linux-x86_64"]
+        files = []
+        for component in linux["files"]:
+            path = "linux-other/" + component["name"]
+            self.files["native/" + path] = self.files["native/" + component["path"]]
+            files.append(dict(component, path=path))
+        components["platforms"]["linux-other"] = dict(linux, files=files, artifact=artifact_identity(files))
+        self.assert_unsupported_runtime(components, "ambiguous runtime: Linux x86_64-gcc3")
+
+    def test_rejects_wrong_linux_abi(self):
+        components = json.loads(self.files["native/components.json"])
+        components["platforms"]["linux-x86_64"]["abi"] = "aarch64-gcc3"
+        self.assert_unsupported_runtime(components, "incorrect runtime selection: linux-x86_64")
+
+    def assert_unsupported_runtime(self, components, diagnostic):
+        self.files["native/components.json"] = json.dumps(components).encode()
+        result, output = self.check()
+        with self.subTest(tool="distribution"):
+            self.assertEqual(result, 1, output)
+            self.assertIn(diagnostic, output)
+            self.assertNotIn("update_hash", output)
+        destination = Path(self.temporary.name) / "native"
+        with self.subTest(tool="extractor"):
+            extraction = subprocess.run([
+                sys.executable, "scripts/extract-linux-candidate.py", distribution.XPI, destination,
+            ], cwd=distribution.REPO, capture_output=True, text=True)
+            self.assertEqual(extraction.returncode, 1)
+            self.assertIn(diagnostic, extraction.stderr)
+            self.assertFalse(destination.exists())
+        manifest = destination.with_suffix(".json")
+        manifest.write_bytes(self.files["native/components.json"])
+        self.check_runtime(MUPDF_REJECTED_MANIFEST=str(manifest))
 
     def test_requires_nonempty_startup_scripts(self):
         for path in ("bootstrap.js", "content/scripts/mupdf-compress.js"):
@@ -100,12 +157,12 @@ class DistributionTests(unittest.TestCase):
             "name": name, "path": f"linux-x86_64/{name}",
             "sha256": hashlib.sha256(content).hexdigest(), "executable": False,
         })
-        platform["artifact"] = hashlib.sha256(json.dumps(platform["files"], separators=(",", ":")).encode()).hexdigest()
+        platform["artifact"] = artifact_identity(platform["files"])
         self.files["native/components.json"] = json.dumps(components).encode()
         self.files[f"native/linux-x86_64/{name}"] = content
         result, output = self.check()
         self.assertEqual(result, 1, output)
-        self.assertIn("unsafe or duplicate component name", output)
+        self.assertIn("invalid component name", output)
 
     def test_rejects_absent_required_runtime_file(self):
         components = json.loads(self.files["native/components.json"])
@@ -114,7 +171,7 @@ class DistributionTests(unittest.TestCase):
             "name": "runtime.so", "path": "linux-x86_64/runtime.so",
             "sha256": "0" * 64, "executable": False,
         })
-        platform["artifact"] = hashlib.sha256(json.dumps(platform["files"], separators=(",", ":")).encode()).hexdigest()
+        platform["artifact"] = artifact_identity(platform["files"])
         self.files["native/components.json"] = json.dumps(components).encode()
         result, output = self.check()
         self.assertEqual(result, 1, output)
@@ -153,9 +210,8 @@ class DistributionTests(unittest.TestCase):
                              "osVersion": "6.0", "subsystemVersion": "6.0", "needed": ["kernel32.dll"], "delayImports": []})
             self.files[f"native/windows-x86_64/{name}"] = data
             self.files["BUILD-RECORD.md"] += ("\n" + checksum).encode()
-        identity = hashlib.sha256(json.dumps(files, separators=(",", ":")).encode()).hexdigest()
         components["platforms"]["windows-x86_64"] = {
-            "os": "WINNT", "abi": "x86_64-msvc", "artifact": identity, "files": files,
+            "os": "WINNT", "abi": "x86_64-msvc", "artifact": artifact_identity(files), "files": files,
         }
         self.files["native/components.json"] = json.dumps(components).encode()
         inputs = {
@@ -189,12 +245,12 @@ class DistributionTests(unittest.TestCase):
         extra["name"] = "MUTOOL.exe"
         extra["path"] = "windows-x86_64/MUTOOL.exe"
         platform["files"].append(extra)
-        platform["artifact"] = hashlib.sha256(json.dumps(platform["files"], separators=(",", ":")).encode()).hexdigest()
+        platform["artifact"] = artifact_identity(platform["files"])
         self.files["native/components.json"] = json.dumps(components).encode()
         self.files["native/windows-x86_64/MUTOOL.exe"] = self.files["native/windows-x86_64/mutool.exe"]
         result, output = self.check()
         self.assertEqual(result, 1, output)
-        self.assertIn("unsafe or duplicate component name", output)
+        self.assertIn("duplicate component name", output)
 
     def test_rejects_windows_executable_with_mismatched_build_record(self):
         self.add_windows_candidate()

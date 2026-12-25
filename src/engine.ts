@@ -38,6 +38,8 @@ export async function extractNative(root: string): Promise<Record<string, string
   }>).filter(([, candidate]) => candidate?.os === os && candidate?.abi === abi);
   if (matches.length !== 1) fail("native-unsupported");
   const [platformId, platform] = matches[0];
+  if ((platformId === "linux-x86_64" && os !== "Linux") ||
+      (platformId === "windows-x86_64" && os !== "WINNT")) fail("native-unsupported");
   if (!/^[a-z0-9][a-z0-9_-]*$/.test(platformId)) fail("native-digest-manifest");
   if (!Array.isArray(platform.files)) fail("native-digest-manifest");
   const names = new Set<string>();

@@ -234,6 +234,22 @@ test("Windows ARM64 is refused even if a manifest declares matching components",
   });
 });
 
+test("Windows cannot select a component set under the Linux platform name", async () => {
+  await withWindows(async (root, profile, fixture) => {
+    const windows = fixture.manifest.platforms["windows-x86_64"];
+    delete fixture.manifest.platforms["windows-x86_64"];
+    fixture.manifest.platforms["linux-x86_64"] = windows;
+    for (const file of windows.files) {
+      file.path = `linux-x86_64/${file.name}`;
+      await copyFile(join(fixture.resource, "native", "windows-x86_64", file.name), join(fixture.resource, "native", file.path));
+    }
+    windows.artifact = createHash("sha256").update(JSON.stringify(windows.files)).digest("hex");
+    await fixture.saveManifest();
+    await rejects(extractNative(root), { safeCode: "native-unsupported" });
+    equal(existsSync(join(profile, "mupdf-compress")), false);
+  });
+});
+
 test("a component set for a different runtime is not selected", async () => {
   await withGecko(async (root, profile, fixture) => {
     fixture.manifest.platforms["linux-x86_64"].abi = "aarch64-gcc3";
@@ -401,6 +417,16 @@ test("ambiguous declarations for one runtime are refused before caching", async 
   await withGecko(async (root, profile, fixture) => {
     fixture.manifest.platforms["linux-other"] = { ...fixture.manifest.platforms["linux-x86_64"] };
     await fixture.saveManifest();
+    await rejects(extractNative(root), { safeCode: "native-unsupported" });
+    equal(existsSync(join(profile, "mupdf-compress")), false);
+  });
+});
+
+test("the rejected candidate has no unique Linux runtime selection", {
+  skip: !process.env.MUPDF_REJECTED_MANIFEST,
+}, async () => {
+  await withGecko(async (root, profile, fixture) => {
+    await copyFile(process.env.MUPDF_REJECTED_MANIFEST!, join(fixture.resource, "native", "components.json"));
     await rejects(extractNative(root), { safeCode: "native-unsupported" });
     equal(existsSync(join(profile, "mupdf-compress")), false);
   });

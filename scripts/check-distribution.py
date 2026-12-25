@@ -7,6 +7,8 @@ import sys
 import zipfile
 from urllib.parse import urlsplit
 
+from native_manifest import verify_components
+
 REPO = pathlib.Path(__file__).resolve().parent.parent
 XPI = REPO / ".scaffold/build/mu-pdf-compress.xpi"
 MUPDF_SOURCE = "https://casper.mupdf.com/downloads/archive/mupdf-1.28.5-source.tar.gz"
@@ -28,6 +30,7 @@ REQUIRED = [
     "native/linux-x86_64/build-trace.txt",
     "source/scripts/inspect-linux-native.py",
     "source/scripts/extract-linux-candidate.py",
+    "source/scripts/native_manifest.py",
     "source/scripts/run-linux-candidate-tests.sh",
     "source/scripts/configure-windows-native.py",
     "source/scripts/inspect-windows-native.py",
@@ -78,6 +81,7 @@ SOURCE_FILES = [
     "mise.lock",
     "scripts/inspect-linux-native.py",
     "scripts/extract-linux-candidate.py",
+    "scripts/native_manifest.py",
     "scripts/run-linux-candidate-tests.sh",
     "scripts/configure-windows-native.py",
     "scripts/inspect-windows-native.py",
@@ -178,48 +182,20 @@ def main() -> int:
             actual = hashlib.sha256(read("native/linux-x86_64/" + name)).hexdigest()
             require(actual == digest, f"packaged {name} does not match its recorded digest")
             require(actual in read("BUILD-RECORD.md").decode(), f"BUILD-RECORD.md does not state the {name} digest")
-        components = json.loads(read("native/components.json"))
-        require(components.get("schemaVersion") == 1, "unsupported component manifest version")
+        try:
+            components = json.loads(read("native/components.json"))
+            verify_components(archive, components, "linux-x86_64")
+        except ValueError as error:
+            for problem in [*problems, str(error)]:
+                print(problem, file=sys.stderr)
+            return 1
         require(components.get("source") == MUPDF_SOURCE, "components.json source URL differs from the pin")
         require(components.get("sourceSha256") == MUPDF_SHA256, "components.json source checksum differs from the pin")
-        platforms = components.get("platforms", {})
-        require("linux-x86_64" in platforms, "components.json has no Linux x86-64 set")
-        for platform_id, platform in platforms.items():
-            files = platform.get("files", [])
-            identity = hashlib.sha256(json.dumps(files, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
-            require(platform.get("artifact") == identity, f"{platform_id} artifact identity differs from its files")
-            if platform_id == "linux-x86_64":
-                require(platform.get("os") == "Linux" and platform.get("abi") == "x86_64-gcc3", "incorrect Linux runtime selection")
-            if platform_id == "windows-x86_64":
-                require(platform.get("os") == "WINNT" and platform.get("abi") == "x86_64-msvc", "incorrect Windows runtime selection")
-            required_files = {"mutool.exe", "session-lock.exe"} if platform_id == "windows-x86_64" else {"mutool", "session-lock"}
-            seen = set()
-            normalized_seen = set()
-            for component in files:
-                name = component.get("name", "")
-                safe_name = bool(re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*", name))
-                if platform_id == "windows-x86_64":
-                    safe_name = safe_name and not name.endswith(".") and not re.match(
-                        r"^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)", name, re.I,
-                    )
-                normalized = name.lower() if platform_id == "windows-x86_64" else name
-                require(safe_name and normalized not in normalized_seen, f"{platform_id} has an unsafe or duplicate component name")
-                normalized_seen.add(normalized)
-                seen.add(name)
-                path = component.get("path", "")
-                require(path == f"{platform_id}/{name}", f"{platform_id} has an unsafe component path")
-                entry = "native/" + path
-                require(entry in names, f"missing component: {entry}")
-                require(isinstance(component.get("executable"), bool), f"{entry} has no executable mode")
-                digest = component.get("sha256", "")
-                require(bool(SHA256.fullmatch(digest)), f"{entry} has an invalid digest")
-                if entry in names:
-                    require(hashlib.sha256(read(entry)).hexdigest() == digest, f"component digest mismatch: {entry}")
-                if name in required_files:
-                    require(component.get("executable") is True, f"{name} must be executable")
-                    if platform_id == "linux-x86_64":
-                        require(digest == digests.get(name), f"{name} digest records disagree")
-            require(required_files <= seen, f"{platform_id} is missing required executables")
+        platforms = components["platforms"]
+        for component in platforms["linux-x86_64"]["files"]:
+            name = component["name"]
+            if name in ("mutool", "session-lock"):
+                require(component["sha256"] == digests.get(name), f"{name} digest records disagree")
 
         require(digests.get("source") == MUPDF_SOURCE, "digests.json source URL differs from the pin")
         require(digests.get("sourceSha256") == MUPDF_SHA256, "digests.json source checksum differs from the pin")
