@@ -2,16 +2,8 @@
 
 import { checkWindowsPath, copyWindowsPrivateFile, ensureWindowsPrivateDirectory, replaceWindowsFile } from "./windows.ts";
 
-export function fail(code: string, checkedPath?: string): never {
-  const error = new Error(code) as Error & { safeCode?: string; checkedPath?: string };
-  error.safeCode = code;
-  if (checkedPath !== undefined) error.checkedPath = checkedPath;
-  throw error;
-}
-
-export function uuid(): string {
-  return Services.uuid.generateUUID().toString().slice(1, -1);
-}
+import { fail } from "./file-support.ts";
+export { fail, uuid } from "./file-support.ts";
 
 export function component(contract: string): any {
   return (Components.classes as unknown as Record<string, { createInstance(iface: unknown): any }>)[contract];

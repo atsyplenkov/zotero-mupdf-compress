@@ -2,7 +2,15 @@
 
 // Model the CData pointer operations used by the Gecko binding. This is not a
 // substitute for executing Gecko's actual js-ctypes implementation on Windows.
-export function windowsCtypes({ replaceFails = false } = {}) {
+export function windowsCtypes({ replaceFails = false, failAt = "" } = {}) {
+  const live = new Set();
+  const acquire = (resource) => {
+    live.add(resource);
+    return resource;
+  };
+  const release = (resource) => {
+    if (!live.delete(resource)) throw new Error("Unowned resource");
+  };
   const sid = "S-1-5-21-100-200-300-1001";
   const entries = new Map([
     ["C:\\", { attributes: 0x10 }],
@@ -44,9 +52,13 @@ export function windowsCtypes({ replaceFails = false } = {}) {
       if (target?.name === "TOKEN_USER") return { contents: { User: { Sid: pointer(sid) } } };
       return value;
     },
-    open() {
-      return {
-        close() {},
+    open(library) {
+      if (failAt === library) throw new Error(library);
+      return acquire({
+        close() {
+          release(this);
+          if (failAt === `close ${library}`) throw new Error(library);
+        },
         declare(name) {
           const methods = {
             GetFileAttributesW(path) {
@@ -62,7 +74,7 @@ export function windowsCtypes({ replaceFails = false } = {}) {
               } else if (disposition === 1) return pointer(-1);
               const handle = pointer(entry ? path : -1);
               handle.offset = 0;
-              return handle;
+              return entry ? acquire(handle) : handle;
             },
             ReadFile(handle, buffer, _length, received) {
               const entry = entries.get(handle.value);
@@ -86,17 +98,21 @@ export function windowsCtypes({ replaceFails = false } = {}) {
               info.links = entry.links ?? 1;
               return 1;
             },
-            CloseHandle: () => 1,
+            CloseHandle(handle) {
+              release(handle);
+              if (failAt === `close ${handle.value}`) throw new Error(failAt);
+              return 1;
+            },
             GetCurrentProcess: () => pointer("process"),
-            OpenProcessToken(_process, _access, output) { output.value = "token"; return 1; },
+            OpenProcessToken(_process, _access, output) { acquire(output).value = "token"; return 1; },
             GetTokenInformation(_token, _kind, _buffer, _size, size) { size.value = 32; return 1; },
-            ConvertSidToStringSidW(_sid, output) { output.value = sid; return 1; },
+            ConvertSidToStringSidW(_sid, output) { acquire(output).value = sid; return 1; },
             ConvertStringSecurityDescriptorToSecurityDescriptorW(input, _revision, output) {
-              output.value = input;
+              acquire(output).value = input;
               return 1;
             },
             ConvertSecurityDescriptorToStringSecurityDescriptorW(input, _revision, _flags, output) {
-              output.value = input.value;
+              acquire(output).value = input.value;
               return 1;
             },
             GetNamedSecurityInfoW(path, _objectType, _flags, owner, group, dacl, _sacl, output) {
@@ -105,7 +121,7 @@ export function windowsCtypes({ replaceFails = false } = {}) {
               owner.value = "owner";
               if (group) group.value = "group";
               dacl.value = entry.sddl;
-              output.value = entry.sddl;
+              acquire(output).value = entry.sddl;
               return 0;
             },
             MoveFileExW(source, destination, flags) {
@@ -141,13 +157,13 @@ export function windowsCtypes({ replaceFails = false } = {}) {
               created.push(path);
               return 1;
             },
-            LocalFree: () => pointer(),
+            LocalFree(value) { release(value); return pointer(); },
           };
           if (!(name in methods)) throw new Error(`Unexpected Win32 call: ${name}`);
-          return methods[name];
+          return name === failAt ? () => { throw new Error(name); } : methods[name];
         },
-      };
+      });
     },
   };
-  return { ctypes, entries, created, replacements, moves, deleted, sid };
+  return { ctypes, entries, created, replacements, moves, deleted, sid, live };
 }

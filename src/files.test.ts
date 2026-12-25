@@ -56,6 +56,7 @@ test("Windows private directory creation supplies a protected owner-only ACL at 
     const root = "C:\\Users\\Zoë\\mupdf-compress";
     const target = `${root}\\windows-x86_64\\artifact`;
     await ensurePrivateDirectory(target, { privateRoot: root });
+    equal(host.live.size, 0);
     deepEqual(host.created, [root, `${root}\\windows-x86_64`, target]);
     for (const path of host.created) {
       equal(host.entries.get(path)?.sddl, `O:${host.sid}D:P(A;OICI;FA;;;${host.sid})`);
@@ -65,6 +66,24 @@ test("Windows private directory creation supplies a protected owner-only ACL at 
     else Reflect.deleteProperty(globalThis, "ChromeUtils");
   }
 });
+
+for (const failAt of ["close advapi32.dll", "advapi32.dll", "GetTokenInformation",
+  "ConvertStringSecurityDescriptorToSecurityDescriptorW", "GetNamedSecurityInfoW"]) {
+  test(`Windows releases directory resources after failure in ${failAt}`, async () => {
+    const host = windowsCtypes({ failAt });
+    const original = Object.getOwnPropertyDescriptor(globalThis, "ChromeUtils");
+    Object.defineProperty(globalThis, "ChromeUtils", {
+      configurable: true, value: { importESModule: () => ({ ctypes: host.ctypes }) },
+    });
+    try {
+      await rejects(ensurePrivateDirectory("C:\\Users\\Zoë\\session"), { safeCode: "windows-security-unavailable" });
+      equal(host.live.size, 0);
+    } finally {
+      if (original) Object.defineProperty(globalThis, "ChromeUtils", original);
+      else Reflect.deleteProperty(globalThis, "ChromeUtils");
+    }
+  });
+}
 
 test("Windows refuses an existing directory with a foreign ACL without rewriting it", async () => {
   const original = Object.getOwnPropertyDescriptor(globalThis, "ChromeUtils");
@@ -85,25 +104,35 @@ test("Windows refuses an existing directory with a foreign ACL without rewriting
   }
 });
 
-test("Windows private backup creation applies its ACL before document bytes are written", async () => {
+async function checkPrivateCopy(outcome: string) {
   const originalChrome = Object.getOwnPropertyDescriptor(globalThis, "ChromeUtils");
   const originalZotero = Object.getOwnPropertyDescriptor(globalThis, "Zotero");
-  const host = windowsCtypes();
   const session = "C:\\Users\\Zoë\\session";
   const source = "C:\\Users\\Zoë\\attachment.pdf";
   const output = `${session}\\backup.pdf`;
+  const host = windowsCtypes({ failAt: outcome === "close output" ? `close ${output}` : outcome });
+  if (outcome === "collision") host.entries.set(output, { attributes: 0, bytes: Buffer.from("existing") });
   host.entries.set(session, { attributes: 0x10, sddl: `O:${host.sid}D:P(A;OICI;FA;;;${host.sid})` });
   host.entries.set(source, { attributes: 0, bytes: Buffer.from("original") });
   Object.defineProperty(globalThis, "ChromeUtils", {
     configurable: true, value: { importESModule: () => ({ ctypes: host.ctypes }) },
   });
   Object.defineProperty(globalThis, "Zotero", {
-    configurable: true, value: { Promise: { delay: () => Promise.resolve() } },
+    configurable: true, value: { Promise: { delay: async () => {
+      await Promise.resolve();
+      if (outcome === "delay") throw new Error("interrupted");
+    } } },
   });
   try {
-    await copyPrivateFile(source, output);
+    if (outcome === "success") await copyPrivateFile(source, output);
+    else await rejects(copyPrivateFile(source, output), {
+      safeCode: outcome === "collision" ? "backup" : "windows-security-unavailable",
+    });
+    equal(host.live.size, 0);
     const copied = host.entries.get(output);
+    if (outcome === "collision") return equal(copied?.bytes.toString(), "existing");
     equal(copied?.sddl, `O:${host.sid}D:P(A;;FA;;;${host.sid})`);
+    if (outcome === "WriteFile") return equal(copied?.bytes.length, 0);
     equal(copied?.bytes.toString(), "original");
     equal(copied?.privateBeforeWrite, true);
   } finally {
@@ -112,7 +141,11 @@ test("Windows private backup creation applies its ACL before document bytes are 
     if (originalZotero) Object.defineProperty(globalThis, "Zotero", originalZotero);
     else Reflect.deleteProperty(globalThis, "Zotero");
   }
-});
+}
+
+for (const outcome of ["success", "collision", "WriteFile", "delay", "close output"]) {
+  test(`Windows creates private backups and releases copy resources: ${outcome}`, () => checkPrivateCopy(outcome));
+}
 
 for (const outcome of ["installed", "collision", "replacement-failed"]) {
   test(`Windows replacement stages private output safely: ${outcome}`, async () => {
