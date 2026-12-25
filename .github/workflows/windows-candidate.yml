@@ -74,6 +74,7 @@ jobs:
         timeout-minutes: 16
         env:
           MOZ_HEADLESS: "1"
+          MUPDF_WINDOWS_TEST_HOST: ${{ runner.temp }}/mupdf-windows-native/windows-test-host.exe
         run: |
           $xpi = Get-Item "$env:RUNNER_TEMP/candidate/*.xpi"
           $versions = [ordered]@{

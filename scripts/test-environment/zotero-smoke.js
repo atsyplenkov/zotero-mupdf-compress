@@ -93,6 +93,39 @@ async function runSmoke() {
       expectCode(await api.compress(alias), "success");
       expectCode(await api.revert(alias), "success");
       await record("linked PDF aliases restored");
+
+      const { Subprocess } = ChromeUtils.importESModule("resource://gre/modules/Subprocess.sys.mjs");
+      const descriptor = async path => {
+        const proc = await Subprocess.call({
+          command: Services.env.get("MUPDF_WINDOWS_TEST_HOST").replaceAll("/", "\\"),
+          arguments: ["--test-security-descriptor", path],
+        });
+        let value = "";
+        for (;;) {
+          const chunk = await proc.stdout.readString();
+          if (!chunk) break;
+          value += chunk;
+        }
+        if ((await proc.wait()).exitCode !== 0 || !value) throw new Error("Cannot read attachment ACL");
+        return value;
+      };
+      for (const kind of ["inherited", "protected", "mixed"]) {
+        const attachment = await link(`${kind}.pdf`);
+        const file = attachment.getFilePath();
+        const before = await descriptor(file);
+        const inherited = /\(A;[^;]*ID;/.test(before);
+        const explicit = /\(A;;/.test(before);
+        if (before.includes("D:P") !== (kind === "protected") ||
+            inherited !== (kind !== "protected") || explicit !== (kind !== "inherited")) {
+          throw new Error(`Unexpected ${kind} ACL: ${before}`);
+        }
+        for (const action of ["compress", "revert"]) {
+          expectCode(await api[action](attachment), "success");
+          const after = await descriptor(file);
+          if (after !== before) throw new Error(`${action} changed ${kind} ACL: ${before} to ${after}`);
+          await record(`${action} preserved ${kind} ACL`);
+        }
+      }
     }
     report.passed = true;
   } catch (error) {

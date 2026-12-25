@@ -51,6 +51,13 @@ with ZipFile(extensions / (driver + ".xpi"), "w") as xpi:
 # Removable PDF comments before startxref leave the existing object offsets valid.
 pdf = (repo / "src/test-fixtures/unicode-metadata.pdf").read_bytes()
 (profile / "résumé test.pdf").write_bytes(pdf.replace(b"startxref", b"% padding\n" * 4096 + b"startxref"))
+if sys.platform == "win32":
+    for kind, args in [("inherited", []), ("protected", ["/inheritance:d"]),
+                       ("mixed", ["/grant", "*S-1-5-11:R"])]:
+        attachment = profile / f"{kind}.pdf"
+        shutil.copyfile(profile / "résumé test.pdf", attachment)
+        if args:
+            subprocess.run(["icacls.exe", attachment, *args], check=True)
 with (logs / "zotero.log").open("wb") as output:
     subprocess.run([app, "-no-remote", "-profile", profile, "-ZoteroDebugText"],
                    stdout=output, stderr=subprocess.STDOUT, timeout=180, check=True)
