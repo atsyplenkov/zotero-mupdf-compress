@@ -68,6 +68,8 @@ local slow = (fast) {
       "scripts/inspect-linux-native.py",
       "scripts/extract-linux-candidate.py",
       "scripts/native_manifest.py",
+      "scripts/prepare_mupdf.py",
+      "scripts/prepare_mupdf_test.py",
       "scripts/run-linux-candidate-tests.sh",
       "scripts/configure-windows-native.py",
       "scripts/inspect-windows-native.py",

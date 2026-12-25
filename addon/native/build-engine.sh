@@ -40,8 +40,7 @@ if [[ ! -f $ARCHIVE ]]; then
   mv "$ARCHIVE.part" "$ARCHIVE"
 fi
 printf '%s  %s\n' "$SHA256" "$ARCHIVE" | sha256sum -c -
-rm -rf "$SOURCE"
-tar -xzf "$ARCHIVE" -C "$WORK/build"
+python3 "$ROOT/scripts/prepare_mupdf.py" "$ARCHIVE" "$WORK/build" | tee "$WORK/patch.json"
 JOBS=${JOBS:-4}
 [[ $JOBS =~ ^[1-9][0-9]*$ ]] || { echo "Invalid build parallelism" >&2; exit 1; }
 MAKE_ARGS=(-C "$SOURCE" "-j$JOBS" build=release tools HAVE_X11=no HAVE_GLUT=no HAVE_LIBCRYPTO=no HAVE_CURL=no)
@@ -72,6 +71,8 @@ import sys
 
 native = Path(sys.argv[1])
 digests = json.loads((native / "digests.json").read_text())
+digests["patch"] = json.loads((native.parents[1] / ".scaffold/native-build/patch.json").read_text())
+(native / "digests.json").write_text(json.dumps(digests, indent=2) + "\n")
 files = [
     {"name": name, "path": f"linux-x86_64/{name}", "sha256": digests[name], "executable": True}
     for name in ("mutool", "session-lock")
@@ -81,6 +82,7 @@ manifest = {
     "schemaVersion": 1,
     "source": digests["source"],
     "sourceSha256": digests["sourceSha256"],
+    "patch": digests["patch"],
     "platforms": {"linux-x86_64": {
         "os": "Linux", "abi": "x86_64-gcc3", "artifact": identity, "files": files,
     }},
@@ -112,7 +114,8 @@ def digest(path):
 def first_line(*command):
     return subprocess.check_output(command, text=True).splitlines()[0]
 
-inputs = ["addon/native/build-engine.sh", "addon/native/linux.Dockerfile", "scripts/inspect-linux-native.py"]
+inputs = ["addon/native/build-engine.sh", "addon/native/linux.Dockerfile", "scripts/inspect-linux-native.py",
+          "scripts/prepare_mupdf.py", "addon/native/upstream.patch", "addon/native/backport.patch"]
 packages = subprocess.check_output([
     "dpkg-query", "-W", "-f=${Package}=${Version}\n",
     "binutils", "build-essential", "ca-certificates", "curl", "g++", "gcc", "libc6", "libc6-dev", "make", "python3",
@@ -122,6 +125,7 @@ record = {
     "platform": "linux-x86_64",
     "sourceRevision": os.environ["NATIVE_SOURCE_REVISION"],
     "source": {"url": digests["source"], "sha256": digests["sourceSha256"]},
+    "patch": digests["patch"],
     "helperSourceSha256": digest(native / "session-lock.c"),
     "buildInputs": {name: digest(root / name) for name in inputs},
     "container": {
@@ -136,7 +140,7 @@ record = {
         "binutils": first_line("readelf", "--version"),
         "packages": packages,
     },
-    "commands": [os.environ["MAKE_COMMAND"].strip(), os.environ["CC_COMMAND"].strip()],
+    "commands": [digests["patch"]["command"], os.environ["MAKE_COMMAND"].strip(), os.environ["CC_COMMAND"].strip()],
     "files": files,
 }
 (output / "build-record.json").write_text(json.dumps(record, indent=2) + "\n")
@@ -145,8 +149,10 @@ lines = [
     "# Native build record", "",
     "This record describes the Linux x86-64 programs in this XPI. The target is",
     "glibc 2.35; the requirements below were measured with readelf on these files.",
-    "The final release must rebuild and retest the source agreed in issue #34.",
-    "MuPDF 1.28.5 was not patched for this development candidate.", "",
+    "MuPDF 1.28.5 includes the context-adapted CVE-2026-112036 fix (see SOURCE.md).", "",
+    f"- Artifex revision: `{record['patch']['revision']}`",
+    f"- Upstream patch SHA-256: `{record['patch']['upstreamSha256']}`",
+    f"- Applied patch SHA-256: `{record['patch']['sha256']}`",
     f"- Source archive: `{record['source']['url']}`",
     f"- Source SHA-256: `{record['source']['sha256']}`",
     f"- Helper source SHA-256: `{record['helperSourceSha256']}`",

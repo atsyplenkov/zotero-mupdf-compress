@@ -9,12 +9,15 @@ from pathlib import Path
 import re
 import sys
 
+from prepare_mupdf import PATCH
+
 ROOT = Path(__file__).resolve().parent.parent
 NATIVE = ROOT / "addon/native"
 PLATFORM = "windows-x86_64"
 URL = "https://casper.mupdf.com/downloads/archive/mupdf-1.28.5-source.tar.gz"
 SHA256 = "98a5c10cda20c3992cdf76ff6b2a1149c32bd79cc796d3f703230b1185b7e934"
 INPUTS = [
+    "scripts/prepare_mupdf.py", "addon/native/upstream.patch", "addon/native/backport.patch",
     "addon/native/build-windows.ps1",
     "scripts/configure-windows-native.py",
     "scripts/inspect-windows-native.py",
@@ -41,7 +44,7 @@ def main() -> int:
     spec.loader.exec_module(inspector)
     files = [inspector.inspect(NATIVE / PLATFORM / name) for name in ("mutool.exe", "session-lock.exe")]
     components = json.loads((NATIVE / "components.json").read_text(encoding="utf-8"))
-    if components.get("source") != URL or components.get("sourceSha256") != SHA256:
+    if components.get("source") != URL or components.get("sourceSha256") != SHA256 or components.get("patch") != PATCH:
         raise ValueError("Linux and Windows source pins differ")
     entries = [{"name": file["name"], "path": f"{PLATFORM}/{file['name']}",
                 "sha256": file["sha256"], "executable": True} for file in files]
@@ -54,6 +57,7 @@ def main() -> int:
         "platform": PLATFORM,
         "sourceRevision": revision,
         "source": {"url": URL, "sha256": SHA256},
+        "patch": PATCH,
         "helperSourceSha256": digest(NATIVE / "session-lock-windows.c"),
         "buildInputs": {path: digest(ROOT / path) for path in INPUTS},
         "toolchain": toolchain,
@@ -61,6 +65,7 @@ def main() -> int:
         "runtime": "MSVC static CRT (/MT)",
         "configuration": "Replace MultiThreadedDLL with MultiThreaded in all extracted upstream vcxproj files",
         "commands": [
+            PATCH["command"],
             "python scripts/configure-windows-native.py <source>/platform/win32",
             "CL=/D_WIN32_WINNT=0x0A00 /DWINVER=0x0A00 /DNTDDI_VERSION=0x0A000000",
             "MSBuild mupdf.sln /m:4 /t:mutool /p:Configuration=Release /p:Platform=x64 /p:PlatformToolset=v143 "
@@ -84,7 +89,7 @@ def main() -> int:
         f"- Runner: `{toolchain['runner']}` image `{toolchain['runner_version']}`",
         f"- OS version: `{toolchain['os_version']}`",
         f"- MSBuild: `{toolchain['msbuild']}`; MSVC: `{toolchain['msvc']}`; SDK: `{toolchain['sdk']}`",
-        "- MuPDF 1.28.5 source is unpatched; issue #34 is required before release.",
+        f"- Same MuPDF 1.28.5 CVE-2026-112036 backport as Linux: `{PATCH['sha256']}`.",
         "- Project compiler settings were transformed to `/MT` across all upstream projects.",
         "- Full build and inspection details: `native/windows-x86_64/build-record.json`.", "",
     ]

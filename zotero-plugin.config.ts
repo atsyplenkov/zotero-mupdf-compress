@@ -27,7 +27,7 @@ export default defineConfig({
         await mkdir(join(source, "scripts"), { recursive: true });
         for (const name of [
           "inspect-linux-native.py", "extract-linux-candidate.py", "run-linux-candidate-tests.sh",
-          "native_manifest.py",
+          "native_manifest.py", "prepare_mupdf.py",
           "configure-windows-native.py", "inspect-windows-native.py", "record-windows-native.py",
         ]) {
           await cp(join("scripts", name), join(source, "scripts", name));

@@ -22,10 +22,10 @@ Invoke-WebRequest -Uri $url -OutFile $archive
 if ((Get-FileHash -Algorithm SHA256 $archive).Hash.ToLowerInvariant() -ne $sha) {
     throw 'MuPDF source archive digest mismatch'
 }
-& tar.exe -xzf $archive -C $work
-if ($LASTEXITCODE -ne 0) { throw 'Could not extract MuPDF source' }
+& python (Join-Path $root 'scripts/prepare_mupdf.py') $archive $work 2>&1 | Tee-Object -FilePath $trace
+if ($LASTEXITCODE -ne 0) { throw 'MuPDF source preparation failed' }
 $projects = Join-Path $source 'platform/win32'
-& python (Join-Path $root 'scripts/configure-windows-native.py') $projects 2>&1 | Tee-Object -FilePath $trace
+& python (Join-Path $root 'scripts/configure-windows-native.py') $projects 2>&1 | Tee-Object -FilePath $trace -Append
 if ($LASTEXITCODE -ne 0) { throw 'Windows project configuration failed' }
 
 $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'

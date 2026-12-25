@@ -3,3 +3,5 @@
 /addon/native/build-engine.sh text eol=lf
 /addon/native/linux.Dockerfile text eol=lf
 /scripts/inspect-linux-native.py text eol=lf
+/scripts/prepare_mupdf.py text eol=lf
+/addon/native/*.patch -text
