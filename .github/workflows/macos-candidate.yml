@@ -1,0 +1,96 @@
+name: macOS candidate
+on:
+  pull_request:
+  push:
+    branches: [main, 'native-candidate/**']
+  workflow_dispatch:
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  macos-candidate:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-x86_64
+            runner: macos-15-intel
+            node_arch: x64
+          - platform: macos-arm64
+            runner: macos-15
+            node_arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    env:
+      PLATFORM: ${{ matrix.platform }}
+      NATIVE_RUNNER: ${{ matrix.runner }}
+      NODE_ARCH: ${{ matrix.node_arch }}
+      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 26.12.1
+          architecture: ${{ matrix.node_arch }}
+      - name: Dependencies
+        run: |
+          test "$(node -p process.arch)" = "$NODE_ARCH"
+          npm ci
+      - name: Build native programs
+        run: |
+          python3 scripts/build_macos.py "$PLATFORM" "$RUNNER_TEMP/mupdf-build" || {
+            tail -100 "addon/native/$PLATFORM/build-trace.txt"
+            exit 1
+          }
+          cat "addon/native/$PLATFORM/build-record.json"
+      - name: Build and verify the candidate XPI
+        run: |
+          make build
+          python3 scripts/check-distribution.py --macos-platform "$PLATFORM" --source-revision "$GITHUB_SHA"
+          version=$(node -p "require('./package.json').version")
+          xpi="mu-pdf-compress_${version}.xpi"
+          mkdir "$RUNNER_TEMP/candidate"
+          cp "$xpi" .scaffold/build/update.json "$RUNNER_TEMP/mupdf-build/mupdf-1.28.5-source.tar.gz" "$RUNNER_TEMP/candidate/"
+          python3 scripts/extract-linux-candidate.py --platform "$PLATFORM" --manifest-output "$RUNNER_TEMP/components.json" \
+            "$RUNNER_TEMP/candidate/$xpi" "$RUNNER_TEMP/native café 文献"
+          for program in mutool session-lock; do
+            file="$RUNNER_TEMP/native café 文献/$program"
+            codesign --verify --strict "$file"
+            xcrun otool -L "$file"
+            xcrun vtool -show-build "$file"
+          done
+      - name: Test extracted programs and host adapters with only system tools on PATH
+        run: |
+          temp=$(cd "$RUNNER_TEMP" && pwd -P)
+          {
+            sw_vers
+            uname -m
+            node --version
+            env -i HOME="$HOME" TMPDIR="$temp" PATH=/usr/bin:/bin LANG=en_US.UTF-8 \
+              MUPDF_NATIVE_DIR="$temp/native café 文献" MUPDF_NATIVE_MANIFEST="$temp/components.json" \
+              "$(command -v node)" --test src/engine.test.ts src/session-lock.test.ts src/session.test.ts \
+              src/native-extraction.test.ts src/files.test.ts
+          } 2>&1 | tee "$RUNNER_TEMP/candidate/$PLATFORM-tests.txt"
+      - name: Prepare the tested candidate
+        run: |
+          tar -czf "$RUNNER_TEMP/candidate/native-build.tar.gz" \
+            addon/BUILD-RECORD.md addon/native/components.json "addon/native/$PLATFORM"
+          cd "$RUNNER_TEMP/candidate"
+          shasum -a 256 ./* | tee SHA256SUMS
+      - name: Upload the tested candidate
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.platform }}-candidate
+          path: ${{ runner.temp }}/candidate/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0

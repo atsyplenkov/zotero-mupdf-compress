@@ -13,6 +13,8 @@ import tempfile
 import unittest
 import zipfile
 
+from macos_native_test import executable
+
 SPEC = importlib.util.spec_from_file_location(
     "distribution", Path(__file__).with_name("check-distribution.py")
 )
@@ -87,6 +89,53 @@ class DistributionTests(unittest.TestCase):
         components = json.loads(self.files["native/components.json"])
         components["platforms"]["linux-x86_64"]["abi"] = "aarch64-gcc3"
         self.assert_unsupported_runtime(components, "incorrect runtime selection: linux-x86_64")
+
+    def test_mac_candidates_bind_both_programs_to_their_measured_architecture(self):
+        manifest = json.loads(self.files["native/components.json"])
+        linux = json.loads(self.files["native/linux-x86_64/build-record.json"])
+        for arch, abi, version, data in (
+            ("x86_64", "x86_64-gcc3", "10.15", executable()),
+            ("arm64", "aarch64-gcc3", "11.0", executable(0x100000C, 0, 0x0B0000)),
+        ):
+            platform_id = "macos-" + arch
+            files, measurements = [], []
+            for name in ("mutool", "session-lock"):
+                path = f"{platform_id}/{name}"
+                self.files["native/" + path] = data + name.encode()
+                digest = hashlib.sha256(self.files["native/" + path]).hexdigest()
+                files.append(dict(name=name, path=path, sha256=digest, executable=True))
+                measurements.append(dict(name=name, sha256=digest, machine=arch, minimumOS=version,
+                                         needed=["/usr/lib/libSystem.B.dylib"]))
+                self.files["BUILD-RECORD.md"] += digest.encode()
+            manifest["platforms"][platform_id] = dict(os="Darwin", abi=abi, files=files, artifact=artifact_identity(files))
+            self.files["native/components.json"] = json.dumps(manifest).encode()
+            inputs = {path: hashlib.sha256((distribution.REPO / path).read_bytes()).hexdigest() for path in
+                      ("scripts/build_macos.py", "scripts/macos_native.py", "scripts/native_manifest.py")}
+            record = {
+                "schemaVersion": 1, "platform": platform_id, "sourceRevision": "a" * 40,
+                "source": linux["source"], "patch": linux["patch"], "target": version,
+                "commands": [linux["patch"]["command"], "make", "clang"],
+                "buildInputs": {**linux["buildInputs"], **inputs},
+                "helperSourceSha256": hashlib.sha256(self.files["native/session-lock-macos.c"]).hexdigest(),
+                "toolchain": dict.fromkeys(("runner", "image", "os", "xcode", "sdk", "clang", "make"), "test"),
+                "files": measurements,
+            }
+            entry = f"native/{platform_id}/build-record.json"
+            self.files[entry] = json.dumps(record).encode()
+            self.files[f"native/{platform_id}/build-trace.txt"] = b"test trace"
+            result, output = self.check()
+            self.assertEqual(result, 0, output)
+            destination = Path(self.temporary.name) / platform_id
+            subprocess.run([sys.executable, "scripts/extract-linux-candidate.py", "--platform", platform_id,
+                            distribution.XPI, destination], cwd=distribution.REPO, check=True)
+            self.assertEqual((destination / "mutool").read_bytes(), data + b"mutool")
+            measurements[1]["minimumOS"] = "14.0"
+            self.files[entry] = json.dumps(record).encode()
+            result, output = self.check()
+            self.assertEqual(result, 1, output)
+            self.assertIn("Mach-O measurements", output)
+            measurements[1]["minimumOS"] = version
+            self.files[entry] = json.dumps(record).encode()
 
     def assert_unsupported_runtime(self, components, diagnostic):
         self.files["native/components.json"] = json.dumps(components).encode()

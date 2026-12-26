@@ -27,13 +27,13 @@ export default defineConfig({
         await mkdir(join(source, "scripts"), { recursive: true });
         for (const name of [
           "inspect-linux-native.py", "extract-linux-candidate.py", "run-linux-candidate-tests.sh",
-          "native_manifest.py", "prepare_mupdf.py",
+          "native_manifest.py", "prepare_mupdf.py", "build_macos.py", "macos_native.py",
           "configure-windows-native.py", "inspect-windows-native.py", "record-windows-native.py",
         ]) {
           await cp(join("scripts", name), join(source, "scripts", name));
         }
         await mkdir(join(source, ".github", "workflows"), { recursive: true });
-        for (const name of ["linux-candidate.yml", "windows-candidate.yml"]) {
+        for (const name of ["linux-candidate.yml", "windows-candidate.yml", "macos-candidate.yml"]) {
           await cp(join(".github", "workflows", name), join(source, ".github", "workflows", name));
         }
         await mkdir(join(source, "typings"), { recursive: true });

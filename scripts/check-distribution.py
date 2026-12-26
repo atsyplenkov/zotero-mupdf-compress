@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import argparse
 import hashlib
 import json
 import pathlib
@@ -7,6 +8,7 @@ import sys
 import zipfile
 from urllib.parse import urlsplit
 
+import macos_native
 from native_manifest import verify_components
 from prepare_mupdf import PATCH
 
@@ -28,6 +30,9 @@ REQUIRED = [
     "source/scripts/prepare_mupdf.py",
     "native/linux.Dockerfile",
     "native/session-lock.c",
+    "native/session-lock-macos.c",
+    "source/scripts/build_macos.py",
+    "source/scripts/macos_native.py",
     "native/build-windows.ps1",
     "native/session-lock-windows.c",
     "native/linux-x86_64/build-record.json",
@@ -41,6 +46,7 @@ REQUIRED = [
     "source/scripts/record-windows-native.py",
     "source/.github/workflows/linux-candidate.yml",
     "source/.github/workflows/windows-candidate.yml",
+    "source/.github/workflows/macos-candidate.yml",
     "native/digests.json",
     "native/components.json",
     "native/linux-x86_64/mutool",
@@ -85,18 +91,19 @@ SOURCE_FILES = [
     "mise.lock",
     "scripts/inspect-linux-native.py",
     "scripts/extract-linux-candidate.py",
-    "scripts/native_manifest.py",
+    *macos_native.BUILD_SCRIPTS,
     "scripts/run-linux-candidate-tests.sh",
     "scripts/configure-windows-native.py",
     "scripts/inspect-windows-native.py",
     "scripts/record-windows-native.py",
     ".github/workflows/linux-candidate.yml",
     ".github/workflows/windows-candidate.yml",
+    ".github/workflows/macos-candidate.yml",
 ]
 AGPL = ("GNU AFFERO GENERAL PUBLIC LICENSE", "Version 3")
 
 
-def main() -> int:
+def main(macos_platform=None, source_revision=None) -> int:
     if not XPI.is_file():
         print(f"Missing {XPI}; run npm run build first", file=sys.stderr)
         return 1
@@ -196,6 +203,8 @@ def main() -> int:
         require(components.get("source") == MUPDF_SOURCE, "components.json source URL differs from the pin")
         require(components.get("sourceSha256") == MUPDF_SHA256, "components.json source checksum differs from the pin")
         platforms = components["platforms"]
+        if macos_platform:
+            require(macos_platform in platforms, f"missing required candidate: {macos_platform}")
         require(components.get("patch") == digests.get("patch") == PATCH, "manifest patch mismatch")
         shared = {
             "addon/native/upstream.patch": "native/upstream.patch",
@@ -227,6 +236,30 @@ def main() -> int:
             require(len(outputs) == len(measurements) and
                     outputs == {item.get("name"): item.get("sha256") for item in measurements},
                     f"{label} build record digest mismatch")
+            if platform in macos_native.TARGETS:
+                trace = f"native/{platform}/build-trace.txt"
+                require(trace in names and bool(read(trace).strip()), f"missing build trace: {platform}")
+                require(evidence.get("schemaVersion") == 1 and evidence.get("platform") == platform and
+                        evidence.get("target") == macos_native.TARGETS[platform].minimum, f"invalid macOS target: {platform}")
+                revision = evidence.get("sourceRevision", "")
+                require(bool(re.fullmatch("[a-f0-9]{40}", revision)) and
+                        (platform != macos_platform or revision == source_revision), f"wrong source revision: {platform}")
+                require(all(evidence.get("toolchain", {}).get(key) for key in
+                            ("runner", "image", "os", "xcode", "sdk", "clang", "make")), f"incomplete toolchain: {platform}")
+                helper = read("native/session-lock-macos.c")
+                require(evidence.get("helperSourceSha256") == hashlib.sha256(helper).hexdigest() and
+                        helper == (REPO / "addon/native/session-lock-macos.c").read_bytes(), f"wrong helper: {platform}")
+                for script in macos_native.BUILD_SCRIPTS:
+                    require(evidence.get("buildInputs", {}).get(script) == hashlib.sha256(read("source/" + script)).hexdigest(),
+                            f"{platform} build recipe mismatch: {script}")
+                try:
+                    actual = [macos_native.inspect(name, read(f"native/{platform}/{name}"), platform)
+                              for name in ("mutool", "session-lock")]
+                    require(actual == measurements, f"{platform} Mach-O measurements differ from build record")
+                    require(all(item["sha256"] in read("BUILD-RECORD.md").decode() for item in actual),
+                            f"missing macOS digest: {platform}")
+                except ValueError as error:
+                    require(False, f"{platform}: {error}")
         for component in platforms["linux-x86_64"]["files"]:
             name = component["name"]
             if name in ("mutool", "session-lock"):
@@ -321,4 +354,10 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--macos-platform", choices=macos_native.TARGETS)
+    parser.add_argument("--source-revision")
+    args = parser.parse_args()
+    if bool(args.macos_platform) != bool(args.source_revision):
+        parser.error("provide both --macos-platform and --source-revision")
+    sys.exit(main(args.macos_platform, args.source_revision))

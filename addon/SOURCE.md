@@ -76,7 +76,7 @@ The tool checks all three input hashes before extraction, refuses an existing
 source tree, checks the exact six context lines without offsets or fuzz, and
 verifies `work/mupdf-1.28.5-source/source/pdf/pdf-xref.c` against SHA-256
 `1fd032f10b1b4e210895e9534a1be830149445580858e919fbe046d86bf585f7`.
-Both recipes run this step themselves. Use fresh build directories for each run.
+All recipes run this step themselves. Use fresh build directories for each run.
 
 ### PDF output limit
 
@@ -118,6 +118,25 @@ not Gecko's js-ctypes binding; the packaged helper is used for the native lock
 tests. The Windows target is Windows 10, not a claim that a Windows 10 machine
 or Zotero has been tested.
 
+For macOS, use the matching native runner and Xcode selection recorded in
+`source/.github/workflows/macos-candidate.yml`. From a clean checkout of the
+recorded revision with the runner's `ImageVersion`, `GITHUB_SHA` and
+`NATIVE_RUNNER` set as in that workflow, run:
+
+```sh
+python3 scripts/build_macos.py "$PLATFORM" "$RUNNER_TEMP/mupdf-build"
+make build
+python3 scripts/check-distribution.py --macos-platform "$PLATFORM" --source-revision "$GITHUB_SHA"
+```
+
+`PLATFORM` is `macos-x86_64` (deployment target 10.15) or `macos-arm64`
+(11.0). The script prepares the same archive and patches, builds with Apple
+Clang, applies ad hoc signatures and records the final digests. The exact
+commands, runner, SDK, compiler and Mach-O measurements are under
+`native/<platform>/`. `source/scripts/macos_native.py` checks the CPU,
+deployment target, system loader and direct library imports. See each
+candidate's test log for the macOS version actually exercised.
+
 ## Session-lock helper
 
 `native/session-lock.c` in this XPI is the complete source of the
@@ -125,6 +144,9 @@ or Zotero has been tested.
 licensed AGPL-3.0-or-later. The same build recipe compiles it.
 `native/session-lock-windows.c` is the corresponding Windows helper source,
 compiled by `native/build-windows.ps1` when a Windows candidate is built.
+`native/session-lock-macos.c` is the helper source for both Mac architectures.
+It holds exclusive locks on the session directory and `session.lock` until
+its input closes or the process terminates.
 
 ## Licenses and notices
 

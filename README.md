@@ -35,10 +35,10 @@ the PDF; some files cannot be made smaller.
 
 > [!IMPORTANT]
 > The checked-in development candidate includes **Linux x86-64** components
-> and targets **glibc 2.35**. The separate Windows candidate workflow builds
-> Windows x64 components for its test XPI; it has not established compatibility
-> until a successful Windows run is available. macOS, Linux ARM64, and non-glibc
-> systems are not supported by these candidates. Stable publication is blocked
+> and targets **glibc 2.35**. Separate workflows build test XPIs for Windows
+> x64, Intel Macs and Apple Silicon Macs. Check the matching job for execution
+> results. Linux ARM64 and non-glibc systems are outside these candidates.
+> Stable publication is blocked
 > until the complete four-platform package is available.
 >
 > The manifest and update metadata allow **Zotero 10.x and 11.x**. See the
@@ -46,7 +46,8 @@ the PDF; some files cannot be made smaller.
 
 1. For a development candidate, download the artifact from a successful
    [Linux candidate Actions run](https://github.com/atsyplenkov/zotero-mupdf-compress/actions/workflows/linux-candidate.yml)
-   or [Windows candidate Actions run](https://github.com/atsyplenkov/zotero-mupdf-compress/actions/workflows/windows-candidate.yml),
+   [Windows candidate Actions run](https://github.com/atsyplenkov/zotero-mupdf-compress/actions/workflows/windows-candidate.yml)
+   or [macOS candidate Actions run](https://github.com/atsyplenkov/zotero-mupdf-compress/actions/workflows/macos-candidate.yml),
    then extract `mu-pdf-compress_<version>.xpi`. Each candidate tests its own
    platform. Existing published releases have their own build records and may
    contain the earlier host-built engine.
@@ -244,6 +245,35 @@ Inspect `windows-zotero-diagnostics` for startup snapshots, queue
 messages and debug logs, including on failure. Check the smoke step itself:
 the candidate artifact can exist even if integration fails. The runner uses
 Windows Server 2022, not Windows 11.
+
+### macOS development candidates
+
+The read-only [macOS workflow](.github/workflows/macos-candidate.yml) requires
+two native jobs. Each packages its own test XPI and runs the extracted engine
+and session helper with a clean environment and system-only `PATH`.
+
+| Candidate artifact | Deployment target | Configured Actions runner |
+| --- | --- | --- |
+| `macos-x86_64-candidate` | macOS 10.15 | `macos-15-intel` |
+| `macos-arm64-candidate` | macOS 11.0 | `macos-15` |
+
+Both use Xcode 16.4. The build rejects translation, a different Mach-O
+architecture or minimum version, and dependencies outside the approved system
+libraries. Zotero selects the component set using its running Gecko ABI.
+The helper requires private, owner-only session directories and refuses
+symlinks and extended ACL entries. The macOS `/var` and `/tmp` temporary
+folder prefixes use their physical locations under `/private`.
+
+For actual versions, see `native/<platform>/build-record.json` inside the XPI
+and `<platform>-tests.txt` alongside it. Deployment targets alone establish
+neither execution on older macOS versions nor installation in Zotero. The
+build uses ad hoc signatures without a paid identity or notarization.
+
+On 2026-12-26 the [hosted runner table](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
+listed both `macos-15-intel` and `macos-26-intel`. An [earlier announcement](https://github.com/actions/runner-images/issues/13045)
+gave August 2027 for the end of Intel support. Recheck availability and Xcode
+versions before changing images. Loss of either native job blocks verification
+until the maintainer approves a replacement.
 
 ### Stable releases
 
