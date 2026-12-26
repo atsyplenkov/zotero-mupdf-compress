@@ -6,11 +6,10 @@ import { createHash, randomUUID } from "node:crypto";
 import { constants, existsSync, lstatSync, readFileSync, realpathSync, statSync, accessSync } from "node:fs";
 import { chmod, copyFile, mkdir, mkdtemp, readFile, readdir, rename, rm, rmdir, stat, symlink, unlink, writeFile } from "node:fs/promises";
 import { registerHooks } from "node:module";
-import { tmpdir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { type Readable } from "node:stream";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { appinfo, nativeDirectory, temporary } from "./test-fixtures/native.mjs";
 import { queueMessage, resultFromOutcome } from "./queue-view.ts";
 import { selectPdfs } from "./target.ts";
 
@@ -45,16 +44,13 @@ try {
   hooks.deregister();
 }
 const { cleanSession, initSession, releaseLock } = session;
-const nativeDirectory = resolve(process.env.MUPDF_NATIVE_DIR || fileURLToPath(new URL(
-  `../addon/native/${process.platform === "win32" ? "windows-x86_64" : "linux-x86_64"}`, import.meta.url,
-)));
 const helper = join(nativeDirectory, process.platform === "win32" ? "session-lock.exe" : "session-lock");
 
 async function makePrivateDirectory(path: string) {
   if (process.platform === "win32") {
     const { ensureWindowsPrivateDirectory } = await import("./test-fixtures/windows-node-host.mjs");
     ensureWindowsPrivateDirectory(path, { ignoreExisting: false });
-  } else await mkdir(path);
+  } else await mkdir(path, { mode: 0o700 });
 }
 
 class LocalFile {
@@ -109,7 +105,7 @@ async function withSessionHost(
   run: (folder: string, subprocess: unknown) => Promise<void>,
   windows = process.platform === "win32",
 ) {
-  const folder = await mkdtemp(join(tmpdir(), "mupdf session café 文献-"));
+  const folder = await mkdtemp(join(temporary, "mupdf session café 文献-"));
   const children = new Map<ReturnType<typeof spawn>, Promise<void>>();
   const openLocks = new Set<string>();
   const subprocess = {
@@ -138,7 +134,7 @@ async function withSessionHost(
     },
   };
   const globals = {
-    Services: { uuid: { generateUUID: () => `{${randomUUID()}}` }, appinfo: { OS: windows ? "WINNT" : "Linux" } },
+    Services: { uuid: { generateUUID: () => `{${randomUUID()}}` }, appinfo: { OS: windows ? "WINNT" : appinfo.OS } },
     Zotero: { Prefs: { get: (name: string) => name.endsWith(".testMode") ? true : folder }, debug: () => {} },
     ChromeUtils: { importESModule: () => ({ Subprocess: subprocess }) },
     Components: {
@@ -344,6 +340,23 @@ test("session startup stops when exclusive ownership cannot be established", asy
   });
 });
 
+test("macOS uses the physical temporary directory and refuses redirected children", { skip: process.platform !== "darwin" }, async () => {
+  await withSessionHost(async (_folder, subprocess) => {
+    const alias = await mkdtemp("/tmp/mupdf café-");
+    try {
+      Zotero.Prefs.get = () => alias;
+      const active = await initSession(subprocess, helper);
+      equal(dirname(dirname(active.sessionDir)), "/private" + alias);
+      await releaseLock(active.lock);
+      await symlink(alias, join(alias, "redirect"));
+      Zotero.Prefs.get = () => join(alias, "redirect");
+      await rejects(initSession(subprocess, helper), { safeCode: "symlink-path" });
+    } finally {
+      await rm(alias, { recursive: true, force: true });
+    }
+  });
+});
+
 test("linked attachments share file protection but only the owner can Revert", { skip: process.platform !== "linux" }, async () => {
   await withSessionHost(async (folder) => {
     const original = Buffer.concat([await readFile(new URL("./test-fixtures/unicode-metadata.pdf", import.meta.url)), Buffer.alloc(4096, 32)]);
@@ -405,7 +418,7 @@ test("linked attachments share file protection but only the owner can Revert", {
 });
 
 for (const stored of [true, false]) {
-  test(`Revert resumes incomplete work for a ${stored ? "stored" : "linked"} attachment`, { skip: process.platform !== "linux" }, async () => {
+  test(`Revert resumes incomplete work for a ${stored ? "stored" : "linked"} attachment`, { skip: process.platform === "win32" }, async () => {
     await withSessionHost(async (folder) => {
       const original = Buffer.concat([await readFile(new URL("./test-fixtures/unicode-metadata.pdf", import.meta.url)), Buffer.alloc(4096, 32)]);
       const path = join(folder, "paper.pdf");
@@ -520,7 +533,7 @@ for (const stored of [true, false]) {
   });
 }
 
-test("queue cancellation protects live PDFs and session ownership", { skip: process.platform !== "linux" }, async (t) => {
+test("queue cancellation protects live PDFs and session ownership", { skip: process.platform === "win32" }, async (t) => {
   await withSessionHost(async (folder, subprocess) => {
     const original = Buffer.concat([await readFile(new URL("./test-fixtures/unicode-metadata.pdf", import.meta.url)), Buffer.alloc(4096, 32)]);
     const effects: string[] = [];
@@ -654,7 +667,7 @@ test("queue cancellation protects live PDFs and session ownership", { skip: proc
   });
 });
 
-test("Compress and Revert respect file limits and Zotero file-edit permissions", { skip: process.platform !== "linux" }, async (t) => {
+test("Compress and Revert respect file limits and Zotero file-edit permissions", { skip: process.platform === "win32" }, async (t) => {
   await withSessionHost(async (folder, subprocess) => {
     const original = Buffer.concat([await readFile(new URL("./test-fixtures/unicode-metadata.pdf", import.meta.url)), Buffer.alloc(4096, 32)]);
     const effects: string[] = [];
@@ -790,6 +803,23 @@ test("Compress and Revert respect file limits and Zotero file-edit permissions",
         deepEqual(effects, ["1:to_upload", "1:save", "1:refresh"]);
         deepEqual(api.snapshot().records, []);
         equal(existsSync(backupPath), false);
+      });
+      await t.test("lock loss before replacement leaves the original and defers backup cleanup", async () => {
+        let backup = "";
+        api.hooks.afterBackup = ({ backupPath }) => { backup = backupPath; };
+        IOUtils.setPermissions = async (path, mode) => {
+          await chmod(path, mode);
+          if (basename(path) !== "output.pdf") return;
+          process.kill(api.snapshot().lockPid!, "SIGKILL");
+          await t.waitFor(() => equal(api.snapshot().lockAlive, false));
+        };
+        equal((await api.compress(stored)).code, "lock-unavailable");
+        deepEqual(await readFile(stored.path), original);
+        deepEqual(api.snapshot().records, []);
+        deepEqual(await readFile(backup), original);
+        const next = await initSession(subprocess, helper);
+        equal(existsSync(dirname(backup)), false);
+        await releaseLock(next.lock);
       });
     } finally {
       delete api.hooks.afterBackup;

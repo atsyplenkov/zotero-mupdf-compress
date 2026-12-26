@@ -109,9 +109,12 @@ export async function cleanSession(directory: string, lock: Lock): Promise<boole
   }
   if (!lock.alive) fail("lock-lost-during-cleanup");
   const marker = join(directory, "owner.txt");
+  checkNoSymlinks(marker);
   await IOUtils.remove(marker);
   try {
+    if (!lock.alive) fail("lock-lost-during-cleanup");
     if (Services.appinfo?.OS !== "WINNT") await IOUtils.remove(join(directory, "session.lock"));
+    if (!lock.alive) fail("lock-lost-during-cleanup");
     await IOUtils.remove(directory);
   } catch (error) {
     if (lock.alive && (await IOUtils.exists(directory))) {
@@ -129,6 +132,8 @@ export async function cleanSession(directory: string, lock: Lock): Promise<boole
 function temporaryFolder(): string {
   const selected = Zotero.Prefs.get(PREF, true);
   const typed = typeof selected === "string" && selected ? selected : Zotero.getTempDirectory().path;
+  // Use the physical macOS system directories without resolving any user-controlled links.
+  if (Services.appinfo?.OS === "Darwin" && /^\/(var|tmp)(\/|$)/.test(typed)) return "/private" + typed;
   // Expand only this setting. Unresolved home stays typed and is rejected below.
   if (typed !== "~" && !typed.startsWith("~/")) return typed;
   let home = "";

@@ -192,13 +192,14 @@ async function moveIntoPlace(item: Zotero.Item, path: string, output: string, be
     await hook("duringReplace", { item, path, output, intendedHash });
     requireLock();
     await replaceFile(output, path, () => {
+      requireLock();
       requireFilePermission(item);
       // Once the move starts, verification and recovery must run to completion.
       task.check();
     });
   } catch (error) {
     const code = (error as { safeCode?: string })?.safeCode;
-    if (code === "file-permission" || code === "cancelled") throw error;
+    if (code === "file-permission" || code === "cancelled" || code === "lock-unavailable") throw error;
     // A move can throw after installing the output. Verify the live bytes below.
   }
   return classifyMove(beforeHash, intendedHash, readLive(path));
@@ -399,6 +400,7 @@ async function runOperation(item: Zotero.Item | null, action: Action, task = new
         throw error;
       }
       await hook("afterBackup", { action, item, path, backupPath: createdBackup });
+      requireLock();
       if (fileHash(createdBackup) !== beforeHash) fail("backup");
       await documentInfo(state.subprocess, mutool, createdBackup, "unreadable", task);
       outputDir = await prepareOutputDirectory(path);
@@ -498,7 +500,7 @@ async function runOperation(item: Zotero.Item | null, action: Action, task = new
     if (output) await tryRemoveOwned(output, true);
     if (outputDir) await tryRemoveOwned(outputDir);
     if (path && state.pathBusy.get(path) === id) state.pathBusy.delete(path);
-    if (createdBackup && ![...state.records.values()].some((record) => record.backupPath === createdBackup)) {
+    if (createdBackup && state.lock?.alive && ![...state.records.values()].some((record) => record.backupPath === createdBackup)) {
       await tryRemoveOwned(createdBackup, true);
     }
     state.busy.delete(id);

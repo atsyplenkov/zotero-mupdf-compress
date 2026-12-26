@@ -3,15 +3,11 @@
 import { equal, ifError } from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { chmod, link, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { basename, join } from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { nativeDirectory, temporary as tempRoot } from "./test-fixtures/native.mjs";
 
 const windows = process.platform === "win32";
-const nativeDirectory = resolve(process.env.MUPDF_NATIVE_DIR || fileURLToPath(new URL(
-  `../addon/native/${windows ? "windows-x86_64" : "linux-x86_64"}`, import.meta.url,
-)));
 const helper = join(nativeDirectory, windows ? "session-lock.exe" : "session-lock");
 const timeout = windows ? 30000 : 5000;
 
@@ -77,7 +73,7 @@ async function withOwner(path: string, run: (owner: ReturnType<typeof startOwner
 }
 
 async function withDirectory(run: (directory: string) => Promise<void>) {
-  const temporary = await mkdtemp(join(tmpdir(), "mupdf lock café 文献-"));
+  const temporary = await mkdtemp(join(tempRoot, "mupdf lock café 文献-"));
   try {
     let directory = temporary;
     if (windows) {
@@ -147,6 +143,25 @@ test("hard-linked, wrong-mode, and non-regular lock files are refused", { skip: 
     for (const path of [hardLink, wrongMode, fifo, directory]) expectRefusal(path);
     equal(await readFile(realFile, "utf8"), "untouched");
     equal(await readFile(wrongMode, "utf8"), "untouched");
+  });
+});
+
+test("macOS refuses a non-private session or extension root before creating a lock", { skip: process.platform !== "darwin" }, async () => {
+  await withDirectory(async (directory) => {
+    const root = join(directory, "mupdf-compress-v1");
+    const session = join(root, "session");
+    const path = join(session, "session.lock");
+    await mkdir(session, { recursive: true, mode: 0o700 });
+    for (const unsafe of [session, root]) {
+      await chmod(unsafe, 0o755);
+      expectRefusal(path);
+      await chmod(unsafe, 0o700);
+    }
+    equal(runHelper(path).status, 0);
+    const acl = spawnSync("chmod", ["+a", "everyone allow read", path], { encoding: "utf8", timeout });
+    ifError(acl.error);
+    equal(acl.status, 0, acl.stderr);
+    expectRefusal(path);
   });
 });
 
