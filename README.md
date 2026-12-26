@@ -135,6 +135,39 @@ make test
 
 This runs linting, type checking, tests, the build, and distribution checks.
 
+### Dependency monitoring
+
+The read-only [vulnerabilities workflow](.github/workflows/vulnerabilities.yml)
+runs every Monday at 06:17 UTC and from **Actions → vulnerabilities → Run workflow**.
+Its npm and MuPDF jobs run independently. To repeat either live check locally:
+
+```sh
+mise run vulnerabilities              # npm lockfile (OSV)
+python3 scripts/mupdf_advisories.py   # bundled MuPDF (NVD)
+```
+
+The MuPDF job reads the archive URL and SHA-256 from
+[`components.json`](addon/native/components.json) and checks each declared
+platform in the checkout. It queries the [NVD CVE API](https://nvd.nist.gov/developers/vulnerabilities)
+for [Artifex MuPDF](https://services.nvd.nist.gov/rest/json/cves/2.0?virtualMatchString=cpe:2.3:a:artifex:mupdf)
+(`cpe:2.3:a:artifex:mupdf`) and compares the upstream version with published
+exact versions and ranges. A second query includes mentions of MuPDF without
+NVD configuration data. Indexing can lag publication.
+
+- **REVIEW** (exit 1): follow the CVE links in the job summary. Version matches,
+  uncertain ranges and unclassified mentions need human assessment of applicability.
+  A mention alone can be unrelated to the bundled engine.
+- **ADDRESSED**: only [CVE-2026-112036](https://nvd.nist.gov/vuln/detail/CVE-2026-112036)
+  has a documented backport mapping. The archive, patch files, preparation
+  command and inputs, platform records and `mutool` digests must agree. Update
+  the mapping when reviewing a new backport. The report can verify local
+  evidence even when the NVD query fails. Unpatched builds are valid inputs.
+- **INCOMPLETE** (exit 2): check the metadata or retry the service. Missing
+  product coverage, a partial response or conflicting evidence fails the job.
+- **Exit 0**: no outstanding matches in the checked data.
+
+`make test` uses local fixtures for this report. Neither live check gates releases.
+
 ### Linux development candidates
 
 The read-only `linux-candidate` Actions workflow builds MuPDF and the session-lock
