@@ -60,7 +60,7 @@ Keep the archive together with the following files from this XPI:
 
 The original hunk expects `list_len` and `list_cap` at line 4196. Version
 1.28.5 uses `len` and `max` at line 4180. With [maintainer approval](https://github.com/atsyplenkov/zotero-mupdf-compress/issues/34#issuecomment-8070695951)
-only the hunk location and surrounding context changed. The sole source change
+only the hunk location and surrounding context changed. The backport
 inserts `c->list = NULL;` after freeing the list in `free_char_list`.
 
 From the recorded repository revision, or with `source/scripts/prepare_mupdf.py`
@@ -77,6 +77,15 @@ source tree, checks the exact six context lines without offsets or fuzz, and
 verifies `work/mupdf-1.28.5-source/source/pdf/pdf-xref.c` against SHA-256
 `1fd032f10b1b4e210895e9534a1be830149445580858e919fbe046d86bf585f7`.
 Both recipes run this step themselves. Use fresh build directories for each run.
+
+### PDF output limit
+
+The same preparation script includes a local change to `source/fitz/output.c`.
+It checks the file offset and pending byte count before each file write when
+`MUPDF_COMPRESS_MAX_BYTES` is set. The extension sets this to `536870912` for
+`mutool clean`. A write past that limit raises a MuPDF limit error before
+writing any part of the block. The script verifies the resulting `output.c`
+against SHA-256 `73ee92bfec6ab3e50fcad24dace1f68efb6e411d0685e60329ebceacd5d3b210`.
 
 ### Native builds
 

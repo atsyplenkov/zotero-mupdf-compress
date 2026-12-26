@@ -23,10 +23,15 @@ class PreparationTests(unittest.TestCase):
             b"\tfz_free(ctx, c->list);\n\tc->len = 0;\n\tc->max = 0;\n}\n"
         )
         self.after = self.before.replace(b"\tc->len =", b"\tc->list = NULL;\n\tc->len =")
+        self.output = self.target.parents[1] / "fitz/output.c"
+        self.writer = b"#include <stdio.h>\nstatic void\nfile_drop(void);\n8192, file, file_write, NULL, file_drop"
         for name in ("upstream.patch", "backport.patch"):
             shutil.copy(prep.NATIVE / name, self.root)
         self.pack(self.before)
-        pins = patch.multiple(prep, NATIVE=self.root, RESULT=hashlib.sha256(self.after).hexdigest())
+        pins = patch.multiple(
+            prep, NATIVE=self.root, RESULT=hashlib.sha256(self.after).hexdigest(),
+            OUTPUT_RESULT="90f22c7a31e2800c8a03a5ea90bf5268c9ca442c85c3de8185cc6aaa0b98577d",
+        )
         pins.start()
         self.addCleanup(pins.stop)
 
@@ -35,6 +40,9 @@ class PreparationTests(unittest.TestCase):
             entry = tarfile.TarInfo(self.target.relative_to(self.root).as_posix())
             entry.size = len(data)
             archive.addfile(entry, io.BytesIO(data))
+            entry = tarfile.TarInfo(self.output.relative_to(self.root).as_posix())
+            entry.size = len(self.writer)
+            archive.addfile(entry, io.BytesIO(self.writer))
         pin = patch.object(prep, "ARCHIVE", hashlib.sha256(self.archive.read_bytes()).hexdigest())
         pin.start()
         self.addCleanup(pin.stop)
@@ -42,6 +50,7 @@ class PreparationTests(unittest.TestCase):
     def test_inserts_only_upstream_line_once(self):
         prep.prepare(self.archive, self.root)
         self.assertEqual(self.target.read_bytes(), self.after)
+        self.assertIn(b"file, limited_file_write, NULL, file_drop", self.output.read_bytes())
         with self.assertRaises(FileExistsError):
             prep.prepare(self.archive, self.root)
 
