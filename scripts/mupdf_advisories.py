@@ -6,6 +6,7 @@ import operator
 import re
 import sys
 import urllib.request
+from dataclasses import dataclass
 from http.client import HTTPException
 from pathlib import Path
 
@@ -14,12 +15,62 @@ from prepare_mupdf import ARCHIVE, PATCH
 PRODUCT = "cpe:2.3:a:artifex:mupdf"
 API = "https://services.nvd.nist.gov/rest/json/cves/2.0"
 BACKPORT = "CVE-2026-112036"
+MUPDF_1_28_5 = ("1.28.5", "98a5c10cda20c3992cdf76ff6b2a1149c32bd79cc796d3f703230b1185b7e934")
 DATA_ERRORS = (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError)
 RANGE_COMPARISONS = {
     "versionStartIncluding": operator.ge,
     "versionStartExcluding": operator.gt,
     "versionEndIncluding": operator.le,
     "versionEndExcluding": operator.lt,
+}
+
+
+@dataclass(frozen=True)
+class Review:
+    source: tuple[str, str]
+    rationale: str
+    evidence: str
+    last_modified: str | None = None
+    end_including: str | None = None
+
+    def still_matches(self, cve, criteria):
+        if cve.get("lastModified") != self.last_modified:
+            return False
+        if self.end_including is None:
+            return not cve.get("configurations")
+        if len(criteria) != 1:
+            return False
+        item, negated = criteria[0]
+        bounds = {key: item[key] for key in RANGE_COMPARISONS if key in item}
+        return (not negated and item["criteria"] == PRODUCT + ":*:*:*:*:*:*:*:*"
+                and bounds == {"versionEndIncluding": self.end_including})
+
+
+REVIEWS = {
+    "CVE-2016-8674": Review(
+        MUPDF_1_28_5,
+        "affects releases before 1.10; NVD upper bound 1.9a",
+        "https://nvd.nist.gov/vuln/detail/CVE-2016-8674",
+        last_modified="2026-06-17T00:54:47.240",
+        end_including="1.9a",
+    ),
+    "CVE-2025-15569": Review(
+        MUPDF_1_28_5,
+        "CVE lists 1.26.2 as unaffected; 1.28.5 includes the fix",
+        "https://github.com/ArtifexSoftware/mupdf/compare/ebb125334eb007d64e579204af3c264aadf2e244...1.28.5",
+        last_modified="2026-06-17T08:38:02.857",
+    ),
+    "CVE-2026-3308": Review(
+        MUPDF_1_28_5,
+        "affects versions through 1.27.0; 1.28.5 includes the fix",
+        "https://github.com/ArtifexSoftware/mupdf/compare/a26f0142e7d390d4a82c6e5ae0e312e07cc4ec85...1.28.5",
+        last_modified="2026-07-25T10:10:00.167",
+    ),
+    "CVE-2026-92413": Review(
+        MUPDF_1_28_5,
+        "development commit; need upstream evidence for the release branch",
+        "https://www.cve.org/CVERecord?id=CVE-2026-92413",
+    ),
 }
 
 
@@ -77,22 +128,38 @@ def product_criteria(cve):
                     yield item, config.get("negate") or node.get("negate")
 
 
-def advisories(version, findings):
+def nvd_records():
     covered = False
     for cve in query(f"virtualMatchString={PRODUCT}"):
-        for item, negated in product_criteria(cve):
-            if not negated:
-                covered = True
-            result = None if negated else matches(version, item)
-            if result is None:
-                findings.setdefault(cve["id"], "uncertain range")
-            elif result:
-                findings[cve["id"]] = "upstream version match"
+        criteria = list(product_criteria(cve))
+        if any(not negated for _, negated in criteria):
+            covered = True
+        yield cve, criteria
     if not covered:
         raise ValueError(f"no evidence of coverage for {PRODUCT}")
     for cve in query("keywordSearch=MuPDF"):
+        yield cve, list(product_criteria(cve)) if cve.get("configurations") else []
+
+
+def advisories(version, findings):
+    reviewed = set()
+    for cve, criteria in nvd_records():
+        identifier = cve["id"]
+        review = REVIEWS.get(identifier)
+        if review and review.last_modified:
+            if review.still_matches(cve, criteria):
+                reviewed.add(identifier)
+                continue
+            findings.setdefault(identifier, "NVD record changed since review")
         if not cve.get("configurations"):
-            findings.setdefault(cve["id"], "MuPDF mention; no NVD configuration")
+            findings.setdefault(identifier, "MuPDF mention; no NVD configuration")
+        for item, negated in criteria:
+            result = None if negated else matches(version, item)
+            if result is None:
+                findings.setdefault(identifier, "uncertain range")
+            elif result:
+                findings[identifier] = "upstream version match"
+    return reviewed
 
 
 def describe(patch):
@@ -190,16 +257,33 @@ def main(root: Path) -> int:
     except DATA_ERRORS as error:
         problems.append(f"native metadata: {error}")
     addressed = patch is not None and not problems
-    findings = {}
+    source_identity = (version, manifest.get("sourceSha256"))
+    findings = {key: review.rationale for key, review in REVIEWS.items() if not review.last_modified}
     try:
-        advisories(version, findings)
+        reviewed = advisories(version, findings)
     except (*DATA_ERRORS, HTTPException) as error:
         problems.append(f"NVD: {error}")
+        reviewed = set()
     if addressed:
         reason = findings.pop(BACKPORT, "build record")
         print(f"- ADDRESSED {BACKPORT} ({reason}; documented backport) https://nvd.nist.gov/vuln/detail/{BACKPORT}")
+    for identifier, review in REVIEWS.items():
+        if identifier in findings:
+            continue
+        if problems:
+            print(f"- INCOMPLETE: {identifier} (review could not be verified) {review.evidence}")
+        elif review.source != source_identity:
+            release, sha256 = review.source
+            findings[identifier] = f"source differs from reviewed source {release} SHA-256: {sha256}"
+        elif identifier not in reviewed:
+            findings[identifier] = "absent from NVD results"
+        else:
+            print(f"- UNAFFECTED {identifier} ({review.rationale}) {review.evidence}")
     for identifier, reason in findings.items():
-        print(f"- REVIEW {identifier} ({reason}) https://nvd.nist.gov/vuln/detail/{identifier}")
+        nvd = f"https://nvd.nist.gov/vuln/detail/{identifier}"
+        review = REVIEWS.get(identifier)
+        evidence = f" {review.evidence}" if review and review.evidence != nvd else ""
+        print(f"- REVIEW {identifier} ({reason}) {nvd}{evidence}")
     if problems:
         for problem in problems:
             print(f"- INCOMPLETE: {problem}")
