@@ -38,14 +38,14 @@ the PDF; some files cannot be made smaller.
 > and targets **glibc 2.35**. Separate workflows build test XPIs for Windows
 > x64, Intel Macs and Apple Silicon Macs. Check the matching job for execution
 > results. Linux ARM64 and non-glibc systems are outside these candidates.
-> Stable publication is blocked
-> until the complete four-platform package is available.
+> Stable publication is blocked until the complete four-platform package is
+> available.
 >
 > The manifest and update metadata allow **Zotero 10.x and 11.x**. See the
 > [native build record](addon/BUILD-RECORD.md) for measured requirements.
 
 1. For a development candidate, download the artifact from a successful
-   [Linux candidate Actions run](https://github.com/atsyplenkov/zotero-mupdf-compress/actions/workflows/linux-candidate.yml)
+   [Linux candidate Actions run](https://github.com/atsyplenkov/zotero-mupdf-compress/actions/workflows/linux-candidate.yml),
    [Windows candidate Actions run](https://github.com/atsyplenkov/zotero-mupdf-compress/actions/workflows/windows-candidate.yml)
    or [macOS candidate Actions run](https://github.com/atsyplenkov/zotero-mupdf-compress/actions/workflows/macos-candidate.yml),
    then extract `mu-pdf-compress_<version>.xpi`. Each candidate tests its own
@@ -264,10 +264,14 @@ The helper requires private, owner-only session directories and refuses
 symlinks and extended ACL entries. The macOS `/var` and `/tmp` temporary
 folder prefixes use their physical locations under `/private`.
 
-For actual versions, see `native/<platform>/build-record.json` inside the XPI
-and `<platform>-tests.txt` alongside it. Deployment targets alone establish
-neither execution on older macOS versions nor installation in Zotero. The
-build uses ad hoc signatures without a paid identity or notarization.
+The [candidate run for `c6f459b`](https://github.com/atsyplenkov/zotero-mupdf-compress/actions/runs/51992205148)
+tested both architectures on **macOS 15.8.3** (24H241) with Apple Clang 17.0.0
+and SDK 15.5. Each job passed 89 tests and skipped nine. Both executables on
+each architecture imported only `/usr/lib/libSystem.B.dylib` and reported the
+minimum OS in the table. See `native/<platform>/build-record.json` inside
+each XPI and `<platform>-tests.txt` alongside it. These tests did not cover
+older macOS versions or installation in Zotero. The build uses ad hoc
+signatures without a paid identity or notarization.
 
 On 2026-12-26 the [hosted runner table](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
 listed both `macos-15-intel` and `macos-26-intel`. An [earlier announcement](https://github.com/actions/runner-images/issues/13045)
