@@ -154,9 +154,17 @@ for [Artifex MuPDF](https://services.nvd.nist.gov/rest/json/cves/2.0?virtualMatc
 exact versions and ranges. A second query includes mentions of MuPDF without
 NVD configuration data. Indexing can lag publication.
 
-- **REVIEW** (exit 1): follow the CVE links in the job summary. Version matches,
-  uncertain ranges and unclassified mentions need human assessment of applicability.
-  A mention alone can be unrelated to the bundled engine.
+- **REVIEW** (exit 1): follow the CVE links in the job summary. Check new
+  matches, uncertain ranges, unclassified mentions and any previous decision
+  the report could no longer verify. A mention alone can be unrelated to
+  the bundled engine.
+- **UNAFFECTED**: the reviewed upstream release falls outside the affected
+  versions. The [review records](scripts/mupdf_advisories.py) pin the archive
+  version and digest independently of the build recipe. Recheck the evidence
+  before updating these pins or an NVD `lastModified` timestamp. A revised
+  record, even a metadata-only edit, a missing entry or a conflicting range
+  in either query sends the entry back to **REVIEW**. Pending decisions stay
+  visible even if NVD stops returning them.
 - **ADDRESSED**: only [CVE-2026-112036](https://nvd.nist.gov/vuln/detail/CVE-2026-112036)
   has a documented backport mapping. The archive, patch files, preparation
   command and inputs, platform records and `mutool` digests must agree. Update
@@ -166,7 +174,9 @@ NVD configuration data. Indexing can lag publication.
   product coverage, a partial response or conflicting evidence fails the job.
 - **Exit 0**: no outstanding matches in the checked data.
 
-`make test` uses local fixtures for this report. Neither live check gates releases.
+See the [MuPDF decisions and 1.28.7 upgrade assessment](docs/mupdf-advisories.md)
+for the evidence and rebuild plan. `make test` uses local fixtures for this
+report. Neither live check gates releases.
 
 ### Linux development candidates
 
