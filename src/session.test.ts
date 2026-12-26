@@ -113,8 +113,8 @@ async function withSessionHost(
   const children = new Map<ReturnType<typeof spawn>, Promise<void>>();
   const openLocks = new Set<string>();
   const subprocess = {
-    async call({ command, arguments: args }: { command: string; arguments: string[] }) {
-      const child = spawn(command, args, { stdio: ["pipe", "pipe", "pipe"] });
+    async call({ command, arguments: args, environment }: { command: string; arguments: string[]; environment?: NodeJS.ProcessEnv }) {
+      const child = spawn(command, args, { stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, ...environment } });
       openLocks.add(args[0]);
       const timer = setTimeout(() => child.kill("SIGKILL"), process.platform === "win32" ? 30000 : 5000);
       const exited = new Promise<void>((resolve) => {
@@ -654,8 +654,8 @@ test("queue cancellation protects live PDFs and session ownership", { skip: proc
   });
 });
 
-test("Compress and Revert respect Zotero file-edit permissions throughout a session", { skip: process.platform !== "linux" }, async (t) => {
-  await withSessionHost(async (folder) => {
+test("Compress and Revert respect file limits and Zotero file-edit permissions", { skip: process.platform !== "linux" }, async (t) => {
+  await withSessionHost(async (folder, subprocess) => {
     const original = Buffer.concat([await readFile(new URL("./test-fixtures/unicode-metadata.pdf", import.meta.url)), Buffer.alloc(4096, 32)]);
     const effects: string[] = [];
     function attachment(id: number, stored: boolean) {
@@ -680,6 +680,36 @@ test("Compress and Revert respect Zotero file-edit permissions throughout a sess
     try {
       await api.ready;
       equal(api.snapshot().ready, true);
+      await t.test("Compress checks size before backup and removes working files on output overflow", async (t) => {
+        const measure = IOUtils.stat;
+        const copy = t.mock.method(IOUtils, "copy");
+        let size: number | undefined = 536870913;
+        let grew = false;
+        t.mock.method(IOUtils, "stat", async (path) => path === linked.path ? { size } : grew ? { size: 536870913 } : measure(path));
+        equal((await api.compress(linked)).code, "input-limit");
+        size = undefined;
+        equal((await api.compress(linked)).code, "backup");
+        equal(copy.mock.callCount(), 0);
+        size = 536870912;
+        grew = true;
+        equal((await api.compress(linked)).code, "input-limit");
+        grew = false;
+        let backup = "", output = "";
+        const launch = subprocess.call;
+        t.mock.method(subprocess, "call", (options) => {
+          if (options.arguments[0] === "clean") {
+            [backup, output] = options.arguments.slice(-2);
+            options.environment.MUPDF_COMPRESS_MAX_BYTES = "1";
+          }
+          return launch(options);
+        });
+        equal((await api.compress(linked)).code, "engine");
+        ok(backup && output);
+        equal(existsSync(backup), false);
+        equal(existsSync(dirname(output)), false);
+        deepEqual(await readFile(linked.path), original);
+        deepEqual(api.snapshot().records, []);
+      });
       api.hooks.afterBackup = ({ item }) => { effects.push(`${item.id}:backup`); };
       const parent = { isAttachment: () => false, isRegularItem: () => true, getAttachments: () => [1, 2] };
       const [first, second] = selectPdfs([parent]);

@@ -6,6 +6,9 @@ declare const _globalThis: {
 
 declare const rootURI: string;
 
+declare function setTimeout(callback: () => void, delay: number): number;
+declare function clearTimeout(id: number): void;
+
 declare const addon: import("../src/addon").default;
 
 declare namespace Zotero {

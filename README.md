@@ -79,6 +79,12 @@ are changed at their existing location.
 Encrypted PDFs are not processed. Files open in Zotero’s reader must be closed
 before compression or Revert.
 
+Compression accepts PDFs up to 512 MiB and 2,000 pages. The extension checks
+the input size before creating a session backup. Each engine command has
+120 seconds to finish, and the engine stops before writing more than 512 MiB
+of compressed output. If a limit is exceeded, the attachment stays unchanged
+and the batch continues with the next file.
+
 ### Cancel a batch
 
 Choose **Cancel** to stop the PDF engine and skip the remaining files. If file

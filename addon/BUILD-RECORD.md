@@ -10,10 +10,10 @@ MuPDF 1.28.5 includes the context-adapted CVE-2026-112036 fix (see SOURCE.md).
 - Source archive: `https://casper.mupdf.com/downloads/archive/mupdf-1.28.5-source.tar.gz`
 - Source SHA-256: `98a5c10cda20c3992cdf76ff6b2a1149c32bd79cc796d3f703230b1185b7e934`
 - Helper source SHA-256: `538fe7eac08a4cf9e8f29cdc9931286b6af36189ed68b7b14bd0012dd9b210cc`
-- Source revision: `5c18c299dd61bf791b983d619d6cfd1c657fab42`
+- Source revision: `cdab3521cf6bb97b7ddee668a3b1ee37a9a7c26a`
 - Container base: `ubuntu:22.04@sha256:076e7bf82319619f28dd0aa9c02ab34b055ad37100395b4f49a2ffba04fb5e11`
 - Built container image ID: `sha256:24043f6e1a3e943a39d604c20bfcf42520a9129e801377105562f90a75c0c16b`
-- Recorded at: 2026-12-25T16:30:44+00:00
+- Recorded at: 2026-12-26T16:20:50+00:00
 
 ## Toolchain
 
@@ -41,7 +41,7 @@ python3=3.10.6-1~22.04.1
 
 ```sh
 python scripts/prepare_mupdf.py <archive> <work-directory>
-make -C /work/.scaffold/native-build/build/mupdf-1.28.5-source -j4 build=release tools HAVE_X11=no HAVE_GLUT=no HAVE_LIBCRYPTO=no HAVE_CURL=no
+make -C /work/.scaffold/native-build/build/mupdf-1.28.5-source -j8 build=release tools HAVE_X11=no HAVE_GLUT=no HAVE_LIBCRYPTO=no HAVE_CURL=no
 cc -std=c11 -O2 -Wall -Wextra -Werror /work/addon/native/session-lock.c -o /work/addon/native/linux-x86_64/session-lock
 ```
 
@@ -49,7 +49,7 @@ The full traced output is `native/linux-x86_64/build-trace.txt`.
 
 ## Measured runtime requirements
 
-- `native/linux-x86_64/mutool` SHA-256: `87717c1fabba0d5f230578b0b96be4ba7b96d9fc7ca3df3a6f3054073e6a8476`
+- `native/linux-x86_64/mutool` SHA-256: `23dd7bd96a0060f9bd07b525d4baf7ef31f291b8737e43cfe06da1c46da31feb`
   - Highest GLIBC version: `GLIBC_2.35`
   - GLIBC versions: GLIBC_2.2.5, GLIBC_2.3, GLIBC_2.3.2, GLIBC_2.3.4, GLIBC_2.4, GLIBC_2.7, GLIBC_2.11, GLIBC_2.14, GLIBC_2.25, GLIBC_2.27, GLIBC_2.29, GLIBC_2.33, GLIBC_2.34, GLIBC_2.35
   - Dynamic loader: `/lib64/ld-linux-x86-64.so.2`

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 
-import { CLEAN, EngineTask, documentInfo, extractNative, nativeRun, validate } from "./engine";
+import { CLEAN, EngineTask, MAX_PDF_BYTES, documentInfo, extractNative, nativeRun, validate } from "./engine";
 import { formatByteSize, formatSavedPercent } from "./file-size";
 import { attachmentPath, checkNoSymlinks, copyPrivateFile, ensurePrivateDirectory, fail, fileHash, join, loadModule, localFile, log, replaceFile, sameFile, uuid } from "./files";
 import { classifyMove, planCompress, planRevert, reconcileUnverified, type LiveHash } from "./recovery";
@@ -13,13 +13,15 @@ export type { OperationApi } from "./types";
 const ENGINE_FAILURE = "The bundled PDF engine could not run or finish. The attachment was not changed. See the log for technical details.";
 const UNKNOWN_FAILURE = "The operation could not finish. The attachment was not changed.";
 const UNRESOLVED = "The previous replacement could not be verified. The verified original backup was retained. The attachment was not changed.";
-const ENGINE_CODES = ["engine-unavailable", "engine-exit", "engine-output-limit"];
+const ENGINE_CODES = ["engine-unavailable", "engine-exit", "engine-output-limit", "engine-timeout"];
 const BLOCKED_MESSAGES: Record<string, string> = {
   "file-permission": "Check your permission to edit files in this Zotero library and try again. The attachment was not changed.",
   open: "Close this PDF in the Zotero reader and try again. The attachment was not changed.",
   missing: "The attachment file could not be found. Locate it in Zotero and try again. The extension did not change the attachment.",
   encrypted: "The PDF is encrypted. The extension does not ask for a password and does not change encrypted attachments.",
   unreadable: "The PDF could not be read by the bundled engine. The attachment was not changed.",
+  "input-limit": "The PDF exceeds the 512 MiB input limit. The attachment was not changed.",
+  "page-limit": "The PDF exceeds the 2,000-page limit. The attachment was not changed.",
   "compress-changed": "The attachment changed during compression. The extension did not replace it.",
   "revert-changed": "Revert was blocked because the attachment changed after compression. The extension did not overwrite it.",
   validation: "Compressed output could not be validated. The attachment was not changed.",
@@ -124,11 +126,15 @@ function ownerMessage(owner: SessionRecord): string {
 
 async function byteSize(path: string): Promise<number | null> {
   try {
-    const size = (await IOUtils.stat(path)).size;
-    return typeof size === "number" ? size : null;
+    return knownSize((await IOUtils.stat(path)).size);
   } catch {
     return null;
   }
+}
+
+function requireInputSize(size: number | null): void {
+  if (size === null) fail("backup");
+  if (size > MAX_PDF_BYTES) fail("input-limit");
 }
 
 async function currentMatches(item: Zotero.Item, path: string, hash: string): Promise<boolean> {
@@ -381,10 +387,12 @@ async function runOperation(item: Zotero.Item | null, action: Action, task = new
     const mutool = state.native.mutool;
 
     if (plan.kind === "proceed") {
+      requireInputSize(beforeBytes);
       createdBackup = join(state.sessionDir, uuid() + ".pdf");
       const beforeHash = fileHash(path);
       try {
         await copyPrivateFile(path, createdBackup);
+        requireInputSize(await byteSize(createdBackup));
         if (fileHash(createdBackup) !== beforeHash) fail("backup");
       } catch (error) {
         if (!(error as { safeCode?: string }).safeCode) fail("backup");

@@ -13,12 +13,12 @@
     "linux-x86_64": {
       "os": "Linux",
       "abi": "x86_64-gcc3",
-      "artifact": "1ddd1d306e4eb032d2a25b91e6957568a2c32789a3553d084060d9274cb076c9",
+      "artifact": "95df3642ddd438c347538586504b451429acee7da8f35ebf661103889a1221c9",
       "files": [
         {
           "name": "mutool",
           "path": "linux-x86_64/mutool",
-          "sha256": "87717c1fabba0d5f230578b0b96be4ba7b96d9fc7ca3df3a6f3054073e6a8476",
+          "sha256": "23dd7bd96a0060f9bd07b525d4baf7ef31f291b8737e43cfe06da1c46da31feb",
           "executable": true
         },
         {

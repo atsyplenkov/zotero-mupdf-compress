@@ -64,6 +64,8 @@ export const UNTOUCHED_CODES = [
   "missing",
   "encrypted",
   "unreadable",
+  "input-limit",
+  "page-limit",
   "compress-changed",
   "revert-changed",
   "validation",

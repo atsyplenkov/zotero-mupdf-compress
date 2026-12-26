@@ -2,6 +2,10 @@
 
 import { checkNoSymlinks, component, ensurePrivateDirectory, fail, fileHash, join, readResourceBytes } from "./files";
 
+export const MAX_PDF_BYTES = 512 * 1024 * 1024;
+const MAX_PAGES = 2_000;
+const ENGINE_TIMEOUT_MS = 120_000;
+
 export const CLEAN = [
   "clean", "-ggg", "-z", "-Z", "-f", "-i", "-m", "--structure=keep",
   "--color-image-subsample-dpi=150", "--color-image-recompress-method=jpeg:85",
@@ -145,6 +149,15 @@ interface RunResult {
   exitCode: number;
 }
 
+async function closeInput(proc: any, subprocess: any): Promise<void> {
+  try {
+    await proc.stdin.close();
+  } catch (error) {
+    // A short-lived child can exit before stdin is closed. Only EOF is benign.
+    if ((error as { errorCode?: number }).errorCode !== subprocess.ERROR_END_OF_FILE) throw error;
+  }
+}
+
 async function run(
   subprocess: any,
   mutoolPath: string,
@@ -154,36 +167,40 @@ async function run(
 ): Promise<RunResult> {
   let proc: any;
   let exit: Promise<{ exitCode: number }> | undefined;
+  let timer: number | undefined;
   task.check();
   try {
+    // Include launch time, but retain ownership until a late child can be killed and reaped.
+    const deadline = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, ENGINE_TIMEOUT_MS);
+    });
     proc = await subprocess.call({
       command: mutoolPath,
       arguments: args,
       stderr: "pipe",
       environmentAppend: true,
-      environment: { LC_ALL: "C", LANG: "C" },
+      environment: {
+        LC_ALL: "C", LANG: "C",
+        ...(args[0] === "clean" && { MUPDF_COMPRESS_MAX_BYTES: String(MAX_PDF_BYTES) }),
+      },
     });
     task.attach(proc);
-    try {
-      await proc.stdin.close();
-    } catch (error) {
-      // A short-lived child can exit before stdin is closed. Only EOF is benign.
-      if ((error as { errorCode?: number }).errorCode !== subprocess.ERROR_END_OF_FILE) throw error;
-    }
     exit = Promise.resolve(proc.wait());
-    const [stdout, stderr, result] = await Promise.all([
-      drain(proc.stdout, capture),
-      drain(proc.stderr, capture),
-      exit,
+    const completed = await Promise.race([
+      Promise.all([drain(proc.stdout, capture), drain(proc.stderr, capture), exit, closeInput(proc, subprocess)]),
+      deadline,
     ]);
+    if (!completed) fail("engine-timeout");
+    const [stdout, stderr, result] = completed;
     return { stdout, stderr, exitCode: result.exitCode };
   } catch (error) {
     if (proc) {
       task.terminate();
       await (exit ?? proc.wait());
     }
-    fail((error as { safeCode?: string }).safeCode || "engine-unavailable");
+    return fail((error as { safeCode?: string }).safeCode || "engine-unavailable");
   } finally {
+    if (timer !== undefined) clearTimeout(timer);
     task.detach();
     task.check();
   }
@@ -201,8 +218,10 @@ export async function documentInfo(
   if (result.exitCode !== 0) fail(failure);
   if (/Encryption object/i.test(result.stdout)) fail("encrypted");
   const match = result.stdout.match(/^Pages:\s*(\d+)\s*$/m);
-  if (!match || Number(match[1]) < 1) fail("validation");
-  return Number(match[1]);
+  const pages = Number(match?.[1] ?? 0);
+  if (pages < 1) fail("validation");
+  if (pages > MAX_PAGES) fail("page-limit");
+  return pages;
 }
 
 async function render(subprocess: any, mutoolPath: string, path: string, task: EngineTask): Promise<void> {

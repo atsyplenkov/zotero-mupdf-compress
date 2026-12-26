@@ -61,6 +61,8 @@ const FAILURE_REASONS: Record<string, string> = {
   missing: "File not found",
   encrypted: "Encrypted",
   unreadable: "Unreadable",
+  "input-limit": "Over 512 MiB",
+  "page-limit": "Over 2,000 pages",
   "compress-changed": "File changed",
   "revert-changed": "File changed",
   validation: "Not validated",

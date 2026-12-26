@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "platform": "linux-x86_64",
-  "sourceRevision": "5c18c299dd61bf791b983d619d6cfd1c657fab42",
+  "sourceRevision": "cdab3521cf6bb97b7ddee668a3b1ee37a9a7c26a",
   "source": {
     "url": "https://casper.mupdf.com/downloads/archive/mupdf-1.28.5-source.tar.gz",
     "sha256": "98a5c10cda20c3992cdf76ff6b2a1149c32bd79cc796d3f703230b1185b7e934"
@@ -18,7 +18,7 @@
     "addon/native/build-engine.sh": "93aad9fd235b149bb58b075cc3365468122a6c95796fce785ff2bc017d8c610a",
     "addon/native/linux.Dockerfile": "a408f24ff085d36d95452646e488dbb94223bb11d12cd9719251f26b7a145922",
     "scripts/inspect-linux-native.py": "7c99d97467e4fb1427d5c722a60d4dd552cb03618c623173f55b66ece3c25e16",
-    "scripts/prepare_mupdf.py": "a4f81accdfb4bcd5ac72013543cb7f03aa49f9c98b7cef941dae774f8e90ff9d",
+    "scripts/prepare_mupdf.py": "c5f673bf4877622118e4b817bf7493b7ee9d192bc4f3a474b2defedff073ba98",
     "addon/native/upstream.patch": "7afb3b043424f7e7c09d6c5e97706bd62cdcf7fae433392be28c8fcd4bf3ad7f",
     "addon/native/backport.patch": "67e0dca8ef8e3b51246b2a9454428e6bec3746626558aa6a2f86ff6a197cde1f"
   },
@@ -36,13 +36,13 @@
   },
   "commands": [
     "python scripts/prepare_mupdf.py <archive> <work-directory>",
-    "make -C /work/.scaffold/native-build/build/mupdf-1.28.5-source -j4 build=release tools HAVE_X11=no HAVE_GLUT=no HAVE_LIBCRYPTO=no HAVE_CURL=no",
+    "make -C /work/.scaffold/native-build/build/mupdf-1.28.5-source -j8 build=release tools HAVE_X11=no HAVE_GLUT=no HAVE_LIBCRYPTO=no HAVE_CURL=no",
     "cc -std=c11 -O2 -Wall -Wextra -Werror /work/addon/native/session-lock.c -o /work/addon/native/linux-x86_64/session-lock"
   ],
   "files": [
     {
       "name": "mutool",
-      "sha256": "87717c1fabba0d5f230578b0b96be4ba7b96d9fc7ca3df3a6f3054073e6a8476",
+      "sha256": "23dd7bd96a0060f9bd07b525d4baf7ef31f291b8737e43cfe06da1c46da31feb",
       "glibcMax": "2.35",
       "glibcVersions": [
         "GLIBC_2.2.5",
