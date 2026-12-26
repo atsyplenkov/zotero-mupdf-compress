@@ -8,6 +8,8 @@ import zipfile
 PLATFORMS = {
     "linux-x86_64": ("Linux", "x86_64-gcc3"),
     "windows-x86_64": ("WINNT", "x86_64-msvc"),
+    "macos-x86_64": ("Darwin", "x86_64-gcc3"),
+    "macos-arm64": ("Darwin", "aarch64-gcc3"),
 }
 
 
@@ -51,7 +53,7 @@ def verify_components(archive: zipfile.ZipFile, manifest: dict, selected: str) -
                     (windows and (name.endswith(".") or re.match(
                         r"^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)", name, re.I)))):
                 raise ValueError(f"{platform_id}: invalid component name")
-            normalized = name.lower() if windows else name
+            normalized = name.lower() if runtime[0] in ("WINNT", "Darwin") else name
             if normalized in seen:
                 raise ValueError(f"{platform_id}: duplicate component name")
             seen.add(normalized)

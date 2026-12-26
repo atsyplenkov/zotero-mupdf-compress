@@ -20,6 +20,13 @@ function bytesHash(bytes: Uint8Array): string {
   return Array.from(hash.finish(false), (byte: string) => byte.charCodeAt(0).toString(16).padStart(2, "0")).join("");
 }
 
+const runtimes = new Map([
+  ["linux-x86_64", ["Linux", "x86_64-gcc3"]],
+  ["windows-x86_64", ["WINNT", "x86_64-msvc"]],
+  ["macos-x86_64", ["Darwin", "x86_64-gcc3"]],
+  ["macos-arm64", ["Darwin", "aarch64-gcc3"]],
+]);
+
 export async function extractNative(root: string): Promise<Record<string, string>> {
   const native = JSON.parse(new TextDecoder().decode(await readResourceBytes(root + "native/components.json")));
   if (!native || native.schemaVersion !== 1) fail("native-digest-manifest");
@@ -31,8 +38,8 @@ export async function extractNative(root: string): Promise<Record<string, string
   } catch {
     fail("native-unsupported");
   }
-  if (!((os === "Linux" && abi === "x86_64-gcc3") ||
-        (os === "WINNT" && abi === "x86_64-msvc"))) fail("native-unsupported");
+  const runtime = [...runtimes.values()].find(([system, architecture]) => system === os && architecture === abi);
+  if (!runtime) fail("native-unsupported");
   const suffix = os === "WINNT" ? ".exe" : "";
   if (!native.platforms || typeof native.platforms !== "object" || Array.isArray(native.platforms)) {
     fail("native-digest-manifest");
@@ -42,8 +49,7 @@ export async function extractNative(root: string): Promise<Record<string, string
   }>).filter(([, candidate]) => candidate?.os === os && candidate?.abi === abi);
   if (matches.length !== 1) fail("native-unsupported");
   const [platformId, platform] = matches[0];
-  if ((platformId === "linux-x86_64" && os !== "Linux") ||
-      (platformId === "windows-x86_64" && os !== "WINNT")) fail("native-unsupported");
+  if (runtimes.has(platformId) && runtimes.get(platformId) !== runtime) fail("native-unsupported");
   if (!/^[a-z0-9][a-z0-9_-]*$/.test(platformId)) fail("native-digest-manifest");
   if (!Array.isArray(platform.files)) fail("native-digest-manifest");
   const names = new Set<string>();
@@ -51,12 +57,12 @@ export async function extractNative(root: string): Promise<Record<string, string
     if (!file || typeof file.name !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(file.name) ||
         file.path !== `${platformId}/${file.name}` || typeof file.sha256 !== "string" ||
         !/^[a-f0-9]{64}$/.test(file.sha256) || typeof file.executable !== "boolean" ||
-        names.has(os === "WINNT" ? file.name.toLowerCase() : file.name) ||
+        names.has(os === "Linux" ? file.name : file.name.toLowerCase()) ||
         (os === "WINNT" && (file.name.endsWith(".") ||
           /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i.test(file.name)))) {
       fail("native-digest-manifest");
     }
-    names.add(os === "WINNT" ? file.name.toLowerCase() : file.name);
+    names.add(os === "Linux" ? file.name : file.name.toLowerCase());
   }
   if (!["mutool", "session-lock"].every((name) =>
     platform.files.some((file) => file.name === name + suffix && file.executable === true),

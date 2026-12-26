@@ -5,9 +5,10 @@ import { spawnSync } from "node:child_process";
 import { access, copyFile, mkdir, mkdtemp, rm, stat } from "node:fs/promises";
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { appinfo, nativeDirectory } from "./test-fixtures/native.mjs";
 
 // Zotero's bundler resolves extensionless imports; Node's native TypeScript runner does not.
 const hooks = registerHooks({
@@ -27,7 +28,6 @@ try {
 const { CLEAN, documentInfo, validate } = engine;
 
 const windows = process.platform === "win32";
-const nativeDirectory = resolve(process.env.MUPDF_NATIVE_DIR || fileURLToPath(new URL(`../addon/native/${windows ? "windows-x86_64" : "linux-x86_64"}`, import.meta.url)));
 const timeout = 60_000;
 const mutool = join(nativeDirectory, windows ? "mutool.exe" : "mutool");
 const pdf = fileURLToPath(new URL("./test-fixtures/unicode-metadata.pdf", import.meta.url));
@@ -80,7 +80,7 @@ async function withNodeIOUtils(run: () => Promise<void>) {
   const original = Object.getOwnPropertyDescriptor(globalThis, "IOUtils");
   const originalServices = Object.getOwnPropertyDescriptor(globalThis, "Services");
   Object.defineProperty(globalThis, "Services", {
-    configurable: true, value: { appinfo: { OS: windows ? "WINNT" : "Linux" } },
+    configurable: true, value: { appinfo },
   });
   Object.defineProperty(globalThis, "IOUtils", {
     configurable: true,

@@ -6,10 +6,10 @@ import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { chmod, copyFile, mkdir, mkdtemp, readFile, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { registerHooks } from "node:module";
-import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { appinfo, platformId, temporary } from "./test-fixtures/native.mjs";
 
 // Use the real extension modules with adapters for Gecko's host APIs.
 const hooks = registerHooks({
@@ -59,7 +59,7 @@ async function withGecko(run: (root: string, profile: string, fixture: {
   resource: string;
   saveManifest: () => Promise<void>;
 }) => Promise<void>) {
-  const directory = await mkdtemp(join(tmpdir(), "mupdf-native-test-"));
+  const directory = await mkdtemp(join(temporary, "mupdf-native-test-"));
   const profile = join(directory, "profile");
   const resource = join(directory, "package");
   await mkdir(profile);
@@ -140,6 +140,44 @@ async function withGecko(run: (root: string, profile: string, fixture: {
     await rm(directory, { recursive: true, force: true });
   }
 }
+
+test("one package selects and verifies separate Intel and Apple Silicon caches by Zotero ABI", async () => {
+  await withGecko(async (root, profile, fixture) => {
+    const macs = [["macos-x86_64", "x86_64-gcc3"], ["macos-arm64", "aarch64-gcc3"]];
+    fixture.appinfo.OS = "Darwin";
+    for (const [id, abi] of macs) {
+      await mkdir(join(fixture.resource, "native", id));
+      const files = [];
+      for (const name of ["mutool", "session-lock"]) {
+        const path = `${id}/${name}`;
+        await writeFile(join(fixture.resource, "native", path), path);
+        files.push({ name, path, sha256: createHash("sha256").update(path).digest("hex"), executable: true });
+      }
+      fixture.manifest.platforms[id] = {
+        os: "Darwin", abi, files, artifact: createHash("sha256").update(JSON.stringify(files)).digest("hex"),
+      };
+    }
+    await fixture.saveManifest();
+    for (const [id, abi] of macs) {
+      fixture.appinfo.XPCOMABI = abi;
+      const paths = await extractNative(root);
+      for (const name of ["mutool", "session-lock"]) {
+        equal(paths[name], join(profile, "mupdf-compress", id, fixture.manifest.platforms[id].artifact, name));
+        equal(await readFile(paths[name], "utf8"), `${id}/${name}`);
+      }
+      await writeFile(paths.mutool, "stale");
+      equal(await readFile((await extractNative(root)).mutool, "utf8"), `${id}/mutool`);
+      await writeFile(join(fixture.resource, "native", id, "session-lock"), "corrupt");
+      await rejects(extractNative(root), { safeCode: "native-digest-mismatch" });
+    }
+    fixture.appinfo.XPCOMABI = "universal-gcc3";
+    await rejects(extractNative(root), { safeCode: "native-unsupported" });
+    delete fixture.manifest.platforms["macos-arm64"];
+    fixture.manifest.platforms["macos-x86_64"].abi = fixture.appinfo.XPCOMABI = "aarch64-gcc3";
+    await fixture.saveManifest();
+    await rejects(extractNative(root), { safeCode: "native-unsupported" });
+  });
+});
 
 test("Linux x86-64 extracts the declared engine and session-lock helper", async () => {
   await withGecko(async (root, profile) => {
@@ -448,10 +486,7 @@ test("the candidate's native engine executes after extraction through the runtim
   await withGecko(async (root, _profile, fixture) => {
     const directory = process.env.MUPDF_NATIVE_DIR!;
     const native = JSON.parse(await readFile(process.env.MUPDF_NATIVE_MANIFEST!, "utf8"));
-    const windows = process.platform === "win32";
-    const platformId = windows ? "windows-x86_64" : "linux-x86_64";
-    fixture.appinfo.OS = windows ? "WINNT" : "Linux";
-    fixture.appinfo.XPCOMABI = windows ? "x86_64-msvc" : "x86_64-gcc3";
+    Object.assign(fixture.appinfo, appinfo);
     await mkdir(join(fixture.resource, "native", platformId), { recursive: true });
     for (const file of native.platforms[platformId].files) {
       await copyFile(join(directory, file.name), join(fixture.resource, "native", platformId, file.name));
