@@ -28,18 +28,20 @@ export default defineConfig({
         for (const name of [
           "inspect-linux-native.py", "extract-linux-candidate.py", "run-linux-candidate-tests.sh",
           "native_manifest.py", "prepare_mupdf.py", "build_macos.py", "macos_native.py",
+          "candidate.py", "check-distribution.py",
           "configure-windows-native.py", "inspect-windows-native.py", "record-windows-native.py",
         ]) {
           await cp(join("scripts", name), join(source, "scripts", name));
         }
         await mkdir(join(source, ".github", "workflows"), { recursive: true });
-        for (const name of ["linux-candidate.yml", "windows-candidate.yml", "macos-candidate.yml"]) {
+        for (const name of ["check.yml", "linux-candidate.yml", "windows-candidate.yml", "macos-candidate.yml"]) {
           await cp(join(".github", "workflows", name), join(source, ".github", "workflows", name));
         }
         await mkdir(join(source, "typings"), { recursive: true });
         await cp("typings/global.d.ts", join(source, "typings", "global.d.ts"));
         for (const name of [
           "LICENSE",
+          ".gitattributes",
           "package.json",
           "package-lock.json",
           "tsconfig.json",

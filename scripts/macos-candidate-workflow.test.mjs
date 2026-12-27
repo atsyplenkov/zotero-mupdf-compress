@@ -6,18 +6,18 @@ import { test } from "node:test";
 
 test("read-only macOS PR verification requires both native runners and tests each extracted XPI", () => {
   const workflow = readFileSync(new URL("../.github/workflows/macos-candidate.yml", import.meta.url), "utf8");
-  match(workflow, /^  pull_request:/m);
+  const build = readFileSync(new URL("../.github/workflows/check.yml", import.meta.url), "utf8");
+  match(workflow, /^  workflow_call:/m);
   match(workflow, /^  contents: read$/m);
   doesNotMatch(workflow, /write|secrets\.|continue-on-error|pull_request_target|publish-release/);
-  match(workflow, /platform: macos-x86_64\s+runner: macos-15-intel\n/);
-  match(workflow, /platform: macos-arm64\s+runner: macos-15\n/);
-  match(workflow, /runs-on: \$\{\{ matrix\.runner \}\}/);
-  match(workflow, /PLATFORM: \$\{\{ matrix\.platform \}\}/);
-  match(workflow, /--macos-platform "\$PLATFORM" --source-revision "\$GITHUB_SHA"/);
+  match(build, /platform: macos-x86_64\s+runner: macos-15-intel\n/);
+  match(build, /platform: macos-arm64\s+runner: macos-15\n/);
+  match(build, /build_macos.py/);
+  match(workflow, /runs-on: .*macos-15-intel.*macos-15/);
+  match(workflow, /PLATFORM: \$\{\{ inputs\.platform \}\}/);
   match(workflow, /--platform "\$PLATFORM" --manifest-output/);
-  match(workflow, /name: \$\{\{ matrix\.platform \}\}-candidate/);
   let previous = -1;
-  for (const step of ["build_macos.py", "make build", "check-distribution.py", "extract-linux-candidate.py",
+  for (const step of ["actions/download-artifact", "extract-linux-candidate.py", "codesign --verify",
     "MUPDF_NATIVE_DIR=", "MUPDF_NATIVE_MANIFEST=", "--test ", "actions/upload-artifact"]) {
     const position = workflow.indexOf(step);
     ok(position > previous, step);

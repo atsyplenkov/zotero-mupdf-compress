@@ -2,10 +2,19 @@ name: check
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, 'native-candidate/**']
+  workflow_dispatch:
+  workflow_call:
+    outputs:
+      artifact:
+        description: Immutable artifact ID of the verified universal candidate
+        value: ${{ jobs.eligible.outputs.artifact }}
+      sha256:
+        description: SHA-256 of the tested XPI
+        value: ${{ jobs.eligible.outputs.sha256 }}
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: candidate-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 permissions:
   contents: read
 jobs:
@@ -26,10 +35,177 @@ jobs:
       - name: Dependencies
         run: npm ci
       - name: Check
-        run: mise run check
+        run: make test
       - name: Commit messages
         if: github.event_name == 'pull_request'
         env:
           COMMITLINT_FROM: ${{ github.event.pull_request.base.sha }}
           COMMITLINT_TO: ${{ github.event.pull_request.head.sha }}
         run: npx commitlint --from "$COMMITLINT_FROM" --to "$COMMITLINT_TO"
+
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x86_64
+            runner: ubuntu-24.04
+          - platform: windows-x86_64
+            runner: windows-2022
+          - platform: macos-x86_64
+            runner: macos-15-intel
+          - platform: macos-arm64
+            runner: macos-15
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    env:
+      PLATFORM: ${{ matrix.platform }}
+      NATIVE_RUNNER: ${{ matrix.runner }}
+      NATIVE_SOURCE_REVISION: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify source revision
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Build Linux native programs
+        if: runner.os == 'Linux'
+        env:
+          LINUX_BASE_IMAGE: ubuntu:22.04@sha256:076e7bf82319619f28dd0aa9c02ab34b055ad37100395b4f49a2ffba04fb5e11
+        run: |
+          mkdir "$RUNNER_TEMP/empty-context"
+          docker build --file addon/native/linux.Dockerfile --tag mupdf-linux-baseline:ci \
+            --build-arg BASE_IMAGE="$LINUX_BASE_IMAGE" "$RUNNER_TEMP/empty-context"
+          image_id=$(docker image inspect --format '{{.Id}}' mupdf-linux-baseline:ci)
+          docker run --rm --user "$(id -u):$(id -g)" \
+            --mount "type=bind,source=$PWD,target=/work" --workdir /work \
+            --env NATIVE_BASE_IMAGE="$LINUX_BASE_IMAGE" --env NATIVE_IMAGE_ID="$image_id" \
+            --env NATIVE_SOURCE_REVISION mupdf-linux-baseline:ci bash addon/native/build-engine.sh
+          cp .scaffold/native-build/downloads/mupdf-1.28.5-source.tar.gz addon/
+      - name: Build Windows native programs
+        if: runner.os == 'Windows'
+        run: ./addon/native/build-windows.ps1
+      - name: Save separate Windows adapter test host
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-test-host
+          path: ${{ runner.temp }}/mupdf-windows-native/windows-test-host.exe
+          if-no-files-found: error
+          retention-days: 7
+      - name: Build native macOS programs
+        if: runner.os == 'macOS'
+        env:
+          DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+        run: |
+          python3 scripts/build_macos.py "$PLATFORM" "$RUNNER_TEMP/mupdf-build" || {
+            tail -100 "addon/native/$PLATFORM/build-trace.txt"
+            exit 1
+          }
+      - name: Save native programs and build records
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-${{ matrix.platform }}
+          path: |
+            addon/BUILD-RECORD.md
+            addon/native/components.json
+            addon/native/digests.json
+            addon/native/${{ matrix.platform }}/
+            addon/mupdf-1.28.5-source.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  package:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+      sha256: ${{ steps.verify.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@6be3c7ed4c21d4f76b208d351d95aac273ebb76d # v5.2.4
+        with:
+          install_args: node
+          persist_github_token: false
+      - run: npm ci
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: native-*
+          path: ${{ runner.temp }}/inputs
+      - name: Assemble and verify one complete XPI
+        id: verify
+        run: |
+          python3 scripts/candidate.py "$RUNNER_TEMP/inputs"
+          make build
+          candidate="$RUNNER_TEMP/candidate"
+          mkdir "$candidate"
+          xpi="mu-pdf-compress_$(node -p "require('./package.json').version").xpi"
+          cp "$xpi" .scaffold/build/update.json "$RUNNER_TEMP/inputs/native-linux-x86_64/mupdf-1.28.5-source.tar.gz" "$candidate/"
+          git rev-parse HEAD > "$candidate/REVISION"
+          python3 scripts/check-distribution.py --candidate "$candidate" --source-revision "$GITHUB_SHA"
+          cd "$candidate"
+          sha256sum ./* > SHA256SUMS
+          echo "sha256=$(sha256sum "$xpi" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Save the exact candidate for native testing
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: universal-candidate
+          path: ${{ runner.temp }}/candidate/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+  linux-x86_64:
+    needs: package
+    uses: ./.github/workflows/linux-candidate.yml
+    with:
+      artifact: ${{ needs.package.outputs.artifact }}
+      sha256: ${{ needs.package.outputs.sha256 }}
+  windows-x86_64:
+    needs: package
+    uses: ./.github/workflows/windows-candidate.yml
+    with:
+      artifact: ${{ needs.package.outputs.artifact }}
+      sha256: ${{ needs.package.outputs.sha256 }}
+  macos-x86_64:
+    needs: package
+    uses: ./.github/workflows/macos-candidate.yml
+    with:
+      platform: macos-x86_64
+      artifact: ${{ needs.package.outputs.artifact }}
+      sha256: ${{ needs.package.outputs.sha256 }}
+  macos-arm64:
+    needs: package
+    uses: ./.github/workflows/macos-candidate.yml
+    with:
+      platform: macos-arm64
+      artifact: ${{ needs.package.outputs.artifact }}
+      sha256: ${{ needs.package.outputs.sha256 }}
+
+  eligible:
+    needs: [check, build, package, linux-x86_64, windows-x86_64, macos-x86_64, macos-arm64]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      artifact: ${{ steps.gate.outputs.artifact }}
+      sha256: ${{ steps.gate.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Require every result and the same XPI digest
+        id: gate
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          ARTIFACT: ${{ needs.package.outputs.artifact }}
+          SHA256: ${{ needs.package.outputs.sha256 }}
+        run: |
+          python3 scripts/candidate.py --gate
+          echo "artifact=$ARTIFACT" >> "$GITHUB_OUTPUT"
+          echo "sha256=$SHA256" >> "$GITHUB_OUTPUT"

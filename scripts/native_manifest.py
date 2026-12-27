@@ -13,6 +13,23 @@ PLATFORMS = {
 }
 
 
+def program_names(os_name):
+    return ("mutool.exe", "session-lock.exe") if os_name == "WINNT" else ("mutool", "session-lock")
+
+
+def parse_json(data):
+    """Reject duplicate keys instead of silently discarding earlier declarations."""
+    def unique(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError(f"duplicate key: {key}")
+            result[key] = value
+        return result
+
+    return json.loads(data, object_pairs_hook=unique)
+
+
 def verify_components(archive: zipfile.ZipFile, manifest: dict, selected: str) -> dict[str, tuple[bytes, bool]]:
     """Validate all declarations and retain only the selected platform's bytes."""
     names = archive.namelist()
@@ -43,7 +60,7 @@ def verify_components(archive: zipfile.ZipFile, manifest: dict, selected: str) -
         if identity != platform.get("artifact"):
             raise ValueError(f"{platform_id} artifact identity differs from its files")
         windows = runtime[0] == "WINNT"
-        required = {"mutool.exe", "session-lock.exe"} if windows else {"mutool", "session-lock"}
+        required = set(program_names(runtime[0]))
         seen = set()
         for component in files:
             if not isinstance(component, dict):

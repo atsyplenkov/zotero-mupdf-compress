@@ -5,3 +5,7 @@
 /scripts/inspect-linux-native.py text eol=lf
 /scripts/prepare_mupdf.py text eol=lf
 /addon/native/*.patch -text
+# Windows build records are verified against the Linux packaging checkout.
+/addon/native/build-windows.ps1 text eol=lf
+/addon/native/session-lock-windows.c text eol=lf
+/scripts/*windows-native.py text eol=lf

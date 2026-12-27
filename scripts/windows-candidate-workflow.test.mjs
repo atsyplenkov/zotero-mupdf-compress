@@ -7,15 +7,16 @@ import { test } from "node:test";
 const workflow = readFileSync(new URL("../.github/workflows/windows-candidate.yml", import.meta.url), "utf8");
 
 test("Windows PR verification tests the extracted XPI without publication permission", () => {
-  match(workflow, /^  pull_request:/m);
+  match(workflow, /^  workflow_call:/m);
   match(workflow, /^  contents: read$/m);
   match(workflow, /^    runs-on: windows-2022$/m);
   doesNotMatch(workflow, /contents: write|secrets\.|publish-release|release upload/);
-  const build = workflow.indexOf("      - name: Build Windows native programs");
-  const candidate = workflow.indexOf("      - name: Build and inspect the candidate XPI");
+  const build = readFileSync(new URL("../.github/workflows/check.yml", import.meta.url), "utf8");
+  match(build, /build-windows\.ps1/);
+  const candidate = workflow.indexOf("extract-linux-candidate.py");
   const nativeTests = workflow.indexOf("      - name: Test extracted candidate programs and host adapters");
-  const upload = workflow.indexOf("      - name: Upload the tested candidate");
-  ok(build >= 0 && build < candidate && candidate < nativeTests && nativeTests < upload);
+  const smoke = workflow.indexOf("zotero-smoke.py");
+  ok(candidate >= 0 && candidate < nativeTests && nativeTests < smoke);
   match(workflow, /--platform windows-x86_64/);
   match(workflow, /inspect-windows-native\.py.+--candidate/);
   match(workflow, /MUPDF_NATIVE_DIR/);

@@ -89,11 +89,20 @@ against SHA-256 `73ee92bfec6ab3e50fcad24dace1f68efb6e411d0685e60329ebceacd5d3b21
 
 ### Native builds
 
+`source/.github/workflows/check.yml` defines the four native builds at one
+revision. In a clean checkout, download that run's `native-*` artifacts to
+separate directories under `inputs/`, retaining their artifact names. Run
+`python3 scripts/candidate.py inputs` before `make build` to assemble the
+universal XPI. Run `python3 scripts/check-distribution.py --source-revision
+"$(git rev-parse HEAD)"` on Linux with `readelf` to verify the result.
+For the original delivered bytes, download `universal-candidate` and pass
+its extracted directory with `--candidate` to the same check.
+
 `native/build-engine.sh` verifies the SHA-256 before extracting, applies the
 flags recorded in `BUILD-RECORD.md`, and regenerates the Linux executables,
 `native/components.json`, `native/digests.json`, and the build records inside
 the controlled Ubuntu 22.04 build container. The packaged
-`source/.github/workflows/linux-candidate.yml` shows the Docker build and run
+`source/.github/workflows/check.yml` shows the Docker build and run
 commands; `native/linux.Dockerfile` defines the build environment.
 `source/scripts/inspect-linux-native.py` checks measured ELF requirements.
 The extraction and runtime test scripts are also under `source/scripts/`.
@@ -112,21 +121,19 @@ MSBuild project runtime settings for all dependencies; it does not patch the
 MuPDF C/C++ source. `source/scripts/inspect-windows-native.py` checks PE
 architecture and direct imports, and `source/scripts/record-windows-native.py`
 records build inputs, commands, tool versions, revision, and measurements.
-`source/.github/workflows/windows-candidate.yml` shows the candidate build and
+`source/.github/workflows/windows-candidate.yml` shows the Windows
 native/adapter checks. Those adapter tests use a separate test-only helper and
 not Gecko's js-ctypes binding; the packaged helper is used for the native lock
 tests. The Windows target is Windows 10, not a claim that a Windows 10 machine
 or Zotero has been tested.
 
 For macOS, use the matching native runner and Xcode selection recorded in
-`source/.github/workflows/macos-candidate.yml`. From a clean checkout of the
+`source/.github/workflows/check.yml`. From a clean checkout of the
 recorded revision with the runner's `ImageVersion`, `GITHUB_SHA` and
 `NATIVE_RUNNER` set as in that workflow, run:
 
 ```sh
 python3 scripts/build_macos.py "$PLATFORM" "$RUNNER_TEMP/mupdf-build"
-make build
-python3 scripts/check-distribution.py --macos-platform "$PLATFORM" --source-revision "$GITHUB_SHA"
 ```
 
 `PLATFORM` is `macos-x86_64` (deployment target 10.15) or `macos-arm64`
@@ -135,7 +142,9 @@ Clang, applies ad hoc signatures and records the final digests. The exact
 commands, runner, SDK, compiler and Mach-O measurements are under
 `native/<platform>/`. `source/scripts/macos_native.py` checks the CPU,
 deployment target, system loader and direct library imports. See each
-candidate's test log for the macOS version actually exercised.
+candidate's test log for the macOS version actually exercised. The macOS
+and Linux native checks use host adapters without running Zotero. Only the
+Windows job also exercises Compress and Revert inside Zotero.
 
 ## Session-lock helper
 

@@ -34,23 +34,17 @@ the PDF; some files cannot be made smaller.
 ## Installation
 
 > [!IMPORTANT]
-> The checked-in development candidate includes **Linux x86-64** components
-> and targets **glibc 2.35**. Separate workflows build test XPIs for Windows
-> x64, Intel Macs and Apple Silicon Macs. Check the matching job for execution
-> results. Linux ARM64 and non-glibc systems are outside these candidates.
-> Stable publication is blocked until the complete four-platform package is
-> available.
+> The universal development XPI includes **Linux x86-64, Windows x64, Intel
+> Macs and Apple Silicon Macs**. Use a run with a successful `eligible` job.
+> The artifact is uploaded before native tests start. Linux ARM64 and
+> non-glibc systems are outside the supported targets.
 >
 > The manifest and update metadata allow **Zotero 10.x and 11.x**. See the
-> [native build record](addon/BUILD-RECORD.md) for measured requirements.
+> `BUILD-RECORD.md` inside the XPI for measured requirements.
 
-1. For a development candidate, download the artifact from a successful
-   [Linux candidate Actions run](https://github.com/atsyplenkov/zotero-mupdf-compress/actions/workflows/linux-candidate.yml),
-   [Windows candidate Actions run](https://github.com/atsyplenkov/zotero-mupdf-compress/actions/workflows/windows-candidate.yml)
-   or [macOS candidate Actions run](https://github.com/atsyplenkov/zotero-mupdf-compress/actions/workflows/macos-candidate.yml),
-   then extract `mu-pdf-compress_<version>.xpi`. Each candidate tests its own
-   platform. Existing published releases have their own build records and may
-   contain the earlier host-built engine.
+1. Download `universal-candidate` from a successful
+   [check run](https://github.com/atsyplenkov/zotero-mupdf-compress/actions/workflows/check.yml)
+   on a revision you trust, then extract `mu-pdf-compress_<version>.xpi`.
 2. In Zotero, open **Tools → Plugins**.
 3. Click the gear button, choose **Install Plugin From File…**, and select the
    downloaded `.xpi`.
@@ -132,7 +126,7 @@ make build
 ```
 
 The installable extension is written to `mu-pdf-compress_<version>.xpi` in the
-repository root.
+repository root. A plain checkout contains only the Linux development programs.
 
 Run the same checks used by CI:
 
@@ -185,17 +179,71 @@ See the [MuPDF decisions and 1.28.7 upgrade assessment](docs/mupdf-advisories.md
 for the evidence and rebuild plan. `make test` uses local fixtures for this
 report. Neither live check gates releases.
 
-### Linux development candidates
+### Verify a universal candidate
 
-The read-only `linux-candidate` Actions workflow builds MuPDF and the session-lock
+The read-only [check workflow](.github/workflows/check.yml) runs on pull
+requests, pushes to `main` and `native-candidate/**`, and manual dispatch.
+It can also be called by another workflow. Four native builds run at the
+checked-out commit. The packaging job merges their records and files, runs
+`make build` once on that combined tree, and checks the resulting XPI, source
+archive and update entry. Each native job downloads the same artifact by ID
+and checks the XPI SHA-256 before extraction.
+
+Require `eligible` for the overall result. It checks the project, build,
+package and four native results, including the platform and XPI hash each
+test job reports. A missing, skipped, cancelled or failed job blocks it.
+The reusable workflow returns the artifact ID and XPI SHA-256 only after
+that check. No candidate job publishes a release.
+
+To recheck downloaded bytes on Linux x86-64 with Python 3.10+, `readelf`
+and `gh`, use a clean checkout of the run's commit. Set `RUN_ID` to its
+Actions run ID from the `/actions/runs/<id>` URL:
+
+```sh
+candidate=$(mktemp -d)
+gh run download "$RUN_ID" -n universal-candidate -D "$candidate"
+(cd "$candidate" && sha256sum -c SHA256SUMS)
+python3 scripts/check-distribution.py --candidate "$candidate" --source-revision "$(git rev-parse HEAD)"
+```
+
+Compare the XPI digest with the `eligible` log independently. The artifact
+contains `REVISION`, `SHA256SUMS`, `update.json`, the original verified
+MuPDF archive and the versioned XPI. It expires after seven days.
+
+To retest those bytes, run `npm ci` on the matching host and use the
+platform ID from `native/components.json`. For example, on Linux x86-64
+set `SHA256` to the digest from `eligible` and run:
+
+```sh
+work=$(mktemp -d)
+python3 scripts/extract-linux-candidate.py --sha256 "$SHA256" --platform linux-x86_64 \
+  --manifest-output "$work/components.json" "$candidate"/*.xpi "$work/native"
+export MUPDF_NATIVE_DIR="$work/native" MUPDF_NATIVE_MANIFEST="$work/components.json"
+node --test src/engine.test.ts src/session-lock.test.ts src/session.test.ts src/native-extraction.test.ts src/files.test.ts
+```
+
+For the two Linux containers, use the Docker build commands in the
+[Linux workflow](.github/workflows/linux-candidate.yml), then run
+`scripts/run-linux-candidate-tests.sh IMAGE "$work/native" "$work/components.json"`
+for each image. On macOS, use `macos-x86_64` or `macos-arm64` and the
+clean `env -i` invocation in the macOS workflow. On Windows, use
+`windows-x86_64` and set `MUPDF_WINDOWS_TEST_HOST` to `windows-test-host.exe`
+from the same run's separate `windows-test-host` artifact.
+
+For a fresh build of all four sets,
+run **Actions → check → Run workflow** on the revision to verify. Compiler
+versions and build timestamps can change between runs.
+
+### Linux native tests
+
+The Linux job builds MuPDF and the session-lock
 helper in a digest-pinned Ubuntu 22.04 container on an `ubuntu-24.04` runner.
 It checks both executables' ELF architecture, loader, runtime libraries, and
-GLIBC symbol requirements against the 2.35 target. It then builds one XPI and
-runs the real engine and ownership tests against verified files extracted from
-that same package in Ubuntu 22.04 and Ubuntu 24.04 containers.
+GLIBC symbol requirements against the 2.35 target. The
+[Linux tests](.github/workflows/linux-candidate.yml) run the extracted engine
+and helper in Ubuntu 22.04 and Ubuntu 24.04 containers.
 
-A successful run provides a test XPI, the checksum-verified MuPDF source archive,
-component hashes, build records, and test logs as an Actions artifact. These
+`linux-x86_64-tests` contains both container logs. These
 checks cover native execution and host-API adapters, not Zotero UI integration
 or every Linux distribution. Container package versions and compiler commands
 are recorded; the build is not claimed to be bit-for-bit reproducible.
@@ -211,15 +259,15 @@ to the pinned MuPDF 1.28.5 archive. The version string stays the same.
 See [SOURCE.md](addon/SOURCE.md) for both patch checksums, the reason for
 adapting the context, and instructions to reproduce the patched source.
 
-### Windows development candidates
+### Windows native tests
 
-The read-only `windows-candidate` workflow targets `windows-2022` with Visual
+The Windows build targets `windows-2022` with Visual
 Studio 2022 x64, the Windows 10 SDK, and the static MSVC runtime. It builds from
 the same verified, patched MuPDF source as the Linux candidate. It checks the
-x64 PE headers and direct system-library imports, then packages a test XPI and
-runs engine, lock, cleanup, path, and extraction tests on the components
-extracted from that XPI. A successful Actions artifact carries the source
-archive, build record, checksums, and native test output. The record gives the
+x64 PE headers and direct system-library imports. The
+[Windows tests](.github/workflows/windows-candidate.yml) run engine, lock,
+cleanup, path, and extraction checks on the components extracted from the XPI.
+See `windows-x86_64-tests` for the log. The build record gives the
 runner image and toolchain versions and the measured imports for that run.
 
 Windows session storage requires local drive paths with protected, owner-only
@@ -234,7 +282,7 @@ Node tests replace Gecko's js-ctypes binding with a separately compiled test
 host; they do not test the real Gecko binding. That host is not included in the
 XPI, and lock tests use the production helper extracted from the candidate.
 
-After uploading the candidate, the workflow launches Zotero 11.0 and 10.0.11
+The Windows job also launches Zotero 11.0 and 10.0.11
 headlessly with that XPI and a separate test driver in fresh profiles. It runs the
 Compress and Revert queues on a synthetic stored PDF and checks the restored
 SHA-256. For linked PDFs with inherited, protected and mixed permissions, the
@@ -246,16 +294,16 @@ messages and debug logs, including on failure. Check the smoke step itself:
 the candidate artifact can exist even if integration fails. The runner uses
 Windows Server 2022, not Windows 11.
 
-### macOS development candidates
+### macOS native tests
 
 The read-only [macOS workflow](.github/workflows/macos-candidate.yml) requires
-two native jobs. Each packages its own test XPI and runs the extracted engine
+two native jobs. Each runs the extracted engine
 and session helper with a clean environment and system-only `PATH`.
 
-| Candidate artifact | Deployment target | Configured Actions runner |
+| Test log artifact | Deployment target | Configured Actions runner |
 | --- | --- | --- |
-| `macos-x86_64-candidate` | macOS 10.15 | `macos-15-intel` |
-| `macos-arm64-candidate` | macOS 11.0 | `macos-15` |
+| `macos-x86_64-tests` | macOS 10.15 | `macos-15-intel` |
+| `macos-arm64-tests` | macOS 11.0 | `macos-15` |
 
 Both use Xcode 16.4. The build rejects translation, a different Mach-O
 architecture or minimum version, and dependencies outside the approved system
@@ -281,9 +329,9 @@ until the maintainer approves a replacement.
 
 ### Stable releases
 
-Stable publication currently refuses an incomplete package before any release
-writes. The remaining platform work must supply all four native component sets
-and their required verification before publication can be enabled.
+Stable publication still refuses the incomplete checkout package before any
+release writes. Connecting the verified candidate to the publisher is tracked
+in [#46](https://github.com/atsyplenkov/zotero-mupdf-compress/issues/46).
 
 The release workflow accepts only canonical stable tags such as `v0.1.6`, with
 no leading zeroes, prerelease suffix, or build metadata. The tag must match the

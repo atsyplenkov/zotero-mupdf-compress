@@ -106,10 +106,19 @@ test("the Windows candidate extractor rejects Win32 device and trailing-dot name
 
 test("the candidate extractor writes the verified Linux executables from the XPI", (t) => {
   const { archive, destination } = fixture(t);
-  const result = spawnSync("python3", [extractor, archive, destination], { encoding: "utf8" });
+  const digest = createHash("sha256").update(readFileSync(archive)).digest("hex");
+  const result = spawnSync("python3", [extractor, "--sha256", digest, archive, destination], { encoding: "utf8" });
   equal(result.status, 0, result.stderr);
   equal(readFileSync(join(destination, "mutool"), "utf8"), "abc");
   equal(readFileSync(join(destination, "session-lock"), "utf8"), "def");
+});
+
+test("a different XPI with valid components fails before extraction", (t) => {
+  const { archive, destination } = fixture(t);
+  const result = spawnSync("python3", [extractor, "--sha256", "0".repeat(64), archive, destination], { encoding: "utf8" });
+  equal(result.status, 1, result.stderr);
+  match(result.stderr, /XPI digest mismatch/);
+  equal(existsSync(destination), false);
 });
 
 test("the candidate extractor refuses an incorrect platform artifact identity", (t) => {

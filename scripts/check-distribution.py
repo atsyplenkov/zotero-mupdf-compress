@@ -4,12 +4,14 @@ import hashlib
 import json
 import pathlib
 import re
+import subprocess
 import sys
+import tempfile
 import zipfile
 from urllib.parse import urlsplit
 
 import macos_native
-from native_manifest import verify_components
+from native_manifest import PLATFORMS, parse_json, program_names, verify_components
 from prepare_mupdf import PATCH
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
@@ -40,6 +42,10 @@ REQUIRED = [
     "source/scripts/inspect-linux-native.py",
     "source/scripts/extract-linux-candidate.py",
     "source/scripts/native_manifest.py",
+    "source/scripts/candidate.py",
+    "source/scripts/check-distribution.py",
+    "source/.github/workflows/check.yml",
+    "source/.gitattributes",
     "source/scripts/run-linux-candidate-tests.sh",
     "source/scripts/configure-windows-native.py",
     "source/scripts/inspect-windows-native.py",
@@ -91,6 +97,10 @@ SOURCE_FILES = [
     "mise.lock",
     "scripts/inspect-linux-native.py",
     "scripts/extract-linux-candidate.py",
+    "scripts/candidate.py",
+    "scripts/check-distribution.py",
+    ".github/workflows/check.yml",
+    ".gitattributes",
     *macos_native.BUILD_SCRIPTS,
     "scripts/run-linux-candidate-tests.sh",
     "scripts/configure-windows-native.py",
@@ -103,10 +113,21 @@ SOURCE_FILES = [
 AGPL = ("GNU AFFERO GENERAL PUBLIC LICENSE", "Version 3")
 
 
-def main(macos_platform=None, source_revision=None) -> int:
-    if not XPI.is_file():
-        print(f"Missing {XPI}; run npm run build first", file=sys.stderr)
-        return 1
+def inspect_packaged(archive, platform):
+    family = platform.split("-")[0]
+    with tempfile.TemporaryDirectory() as directory:
+        for name in program_names(PLATFORMS[platform][0]):
+            (pathlib.Path(directory) / name).write_bytes(archive.read(f"native/{platform}/{name}"))
+        result = subprocess.run(
+            [sys.executable, REPO / f"scripts/inspect-{family}-native.py", directory],
+            text=True, capture_output=True,
+        )
+        if result.returncode:
+            raise ValueError(result.stderr.strip())
+        return json.loads(result.stdout)
+
+
+def main(source_revision=None, candidate=None) -> int:
     package = json.loads((REPO / "package.json").read_text(encoding="utf-8"))
     problems: list[str] = []
 
@@ -114,7 +135,21 @@ def main(macos_platform=None, source_revision=None) -> int:
         if not condition:
             problems.append(message)
 
-    with zipfile.ZipFile(XPI) as archive:
+    xpi, update = XPI, UPDATE_JSON
+    if candidate is not None:
+        xpi = candidate / f"mu-pdf-compress_{package['version']}.xpi"
+        update = candidate / "update.json"
+        source = candidate / MUPDF_SOURCE.split("/")[-1]
+        revision_file = candidate / "REVISION"
+        require(revision_file.is_file() and revision_file.read_bytes().strip() == source_revision.encode(),
+                "candidate revision mismatch or missing REVISION")
+        require(source.is_file() and hashlib.sha256(source.read_bytes()).hexdigest() == MUPDF_SHA256,
+                "MuPDF source archive checksum mismatch")
+    if not xpi.is_file():
+        print(f"Missing {xpi}; run npm run build first", file=sys.stderr)
+        return 1
+
+    with zipfile.ZipFile(xpi) as archive:
         names = set(archive.namelist())
         read = archive.read
 
@@ -128,7 +163,7 @@ def main(macos_platform=None, source_revision=None) -> int:
         for path in ("bootstrap.js", "content/scripts/mupdf-compress.js"):
             require(path in names and bool(read(path).strip()), f"Missing or empty startup script: {path}")
 
-        manifest = json.loads(read("manifest.json"))
+        manifest = parse_json(read("manifest.json"))
         zotero = manifest.get("applications", {}).get("zotero", {})
         require(manifest.get("manifest_version") == 2, "manifest_version must be 2")
         require(manifest.get("name") == package["config"]["addonName"], "manifest name differs from package config")
@@ -146,9 +181,9 @@ def main(macos_platform=None, source_revision=None) -> int:
         )
         require(zotero.get("strict_min_version") == "10.0", "manifest must require Zotero 10")
         require(zotero.get("strict_max_version") == "11.*", "manifest must be limited to Zotero 11")
-        require(UPDATE_JSON.is_file(), f"Missing {UPDATE_JSON}")
-        if UPDATE_JSON.is_file():
-            published = json.loads(UPDATE_JSON.read_text(encoding="utf-8"))
+        require(update.is_file(), f"Missing {update}")
+        if update.is_file():
+            published = parse_json(update.read_bytes())
             updates = published.get("addons", {}).get(package["config"]["addonID"], {}).get("updates", [])
             if not isinstance(updates, list):
                 updates = []
@@ -157,10 +192,7 @@ def main(macos_platform=None, source_revision=None) -> int:
                 "https://github.com/atsyplenkov/zotero-mupdf-compress/releases/download/"
                 f"v{version}/mu-pdf-compress.xpi"
             )
-            entry = next(
-                (item for item in updates if isinstance(item, dict) and item.get("version") == version),
-                None,
-            )
+            entry = updates[0] if len(updates) == 1 and updates[0].get("version") == version else None
             require(entry is not None, "update.json has no entry for the package version")
             if entry is not None:
                 compatibility = (entry.get("applications") or {}).get("zotero") or {}
@@ -169,7 +201,7 @@ def main(macos_platform=None, source_revision=None) -> int:
                     "update.json update_link is not the GitHub release XPI",
                 )
                 require(
-                    entry.get("update_hash") == "sha512:" + hashlib.sha512(XPI.read_bytes()).hexdigest(),
+                    entry.get("update_hash") == "sha512:" + hashlib.sha512(xpi.read_bytes()).hexdigest(),
                     "update.json update_hash does not match the built XPI",
                 )
                 require(
@@ -186,7 +218,14 @@ def main(macos_platform=None, source_revision=None) -> int:
             for phrase in AGPL:
                 require(phrase in text, f"{name} does not contain {phrase!r}")
 
-        digests = json.loads(read("native/digests.json"))
+        addon = REPO / "addon"
+        for path in [REPO / "LICENSE", addon / "SOURCE.md", addon / "THIRD-PARTY.md",
+                     *addon.glob("native/session-lock*.c"), *(addon / "notices").rglob("*")]:
+            if path.is_file():
+                entry = path.relative_to(addon).as_posix() if path.is_relative_to(addon) else "LICENSE"
+                require(entry in names and read(entry) == path.read_bytes(), f"missing or changed asset: {entry}")
+
+        digests = parse_json(read("native/digests.json"))
         for name in ("mutool", "session-lock"):
             digest = str(digests.get(name, ""))
             require(bool(SHA256.fullmatch(digest)), f"digests.json has no valid {name} digest")
@@ -194,7 +233,7 @@ def main(macos_platform=None, source_revision=None) -> int:
             require(actual == digest, f"packaged {name} does not match its recorded digest")
             require(actual in read("BUILD-RECORD.md").decode(), f"BUILD-RECORD.md does not state the {name} digest")
         try:
-            components = json.loads(read("native/components.json"))
+            components = parse_json(read("native/components.json"))
             verify_components(archive, components, "linux-x86_64")
         except ValueError as error:
             for problem in [*problems, str(error)]:
@@ -203,8 +242,15 @@ def main(macos_platform=None, source_revision=None) -> int:
         require(components.get("source") == MUPDF_SOURCE, "components.json source URL differs from the pin")
         require(components.get("sourceSha256") == MUPDF_SHA256, "components.json source checksum differs from the pin")
         platforms = components["platforms"]
-        if macos_platform:
-            require(macos_platform in platforms, f"missing required candidate: {macos_platform}")
+        if source_revision is not None:
+            require(platforms.keys() == PLATFORMS.keys(), f"required platforms: {', '.join(PLATFORMS)}")
+            allowed = set(REQUIRED)
+            for target, (os_name, _) in PLATFORMS.items():
+                for name in (*program_names(os_name), "build-record.json", "build-trace.txt"):
+                    allowed.add(f"native/{target}/{name}")
+            for name in names - allowed:
+                if name.startswith("native/") and not name.endswith("/"):
+                    require(False, f"undeclared native file: {name}")
         require(components.get("patch") == digests.get("patch") == PATCH, "manifest patch mismatch")
         shared = {
             "addon/native/upstream.patch": "native/upstream.patch",
@@ -221,8 +267,10 @@ def main(macos_platform=None, source_revision=None) -> int:
             if entry not in names:
                 require(False, f"missing build record: {platform}")
                 continue
-            evidence = json.loads(read(entry))
+            evidence = parse_json(read(entry))
             records[platform] = evidence
+            if source_revision is not None:
+                require(evidence.get("sourceRevision") == source_revision, f"wrong source revision: {platform}")
             require(evidence.get("source") == {"url": MUPDF_SOURCE, "sha256": MUPDF_SHA256},
                     f"{platform} source mismatch")
             require(evidence.get("patch") == PATCH and PATCH["command"] in evidence.get("commands", []),
@@ -236,14 +284,19 @@ def main(macos_platform=None, source_revision=None) -> int:
             require(len(outputs) == len(measurements) and
                     outputs == {item.get("name"): item.get("sha256") for item in measurements},
                     f"{label} build record digest mismatch")
+            trace = f"native/{platform}/build-trace.txt"
+            require(trace in names and bool(read(trace).strip()), f"missing build trace: {platform}")
+            if source_revision is not None and platform in ("linux-x86_64", "windows-x86_64"):
+                try:
+                    require(inspect_packaged(archive, platform) == measurements,
+                            f"{platform} measurements differ from build record")
+                except ValueError as error:
+                    require(False, str(error))
             if platform in macos_native.TARGETS:
-                trace = f"native/{platform}/build-trace.txt"
-                require(trace in names and bool(read(trace).strip()), f"missing build trace: {platform}")
                 require(evidence.get("schemaVersion") == 1 and evidence.get("platform") == platform and
                         evidence.get("target") == macos_native.TARGETS[platform].minimum, f"invalid macOS target: {platform}")
                 revision = evidence.get("sourceRevision", "")
-                require(bool(re.fullmatch("[a-f0-9]{40}", revision)) and
-                        (platform != macos_platform or revision == source_revision), f"wrong source revision: {platform}")
+                require(bool(re.fullmatch("[a-f0-9]{40}", revision)), f"wrong source revision: {platform}")
                 require(all(evidence.get("toolchain", {}).get(key) for key in
                             ("runner", "image", "os", "xcode", "sdk", "clang", "make")), f"incomplete toolchain: {platform}")
                 helper = read("native/session-lock-macos.c")
@@ -349,15 +402,15 @@ def main(macos_platform=None, source_revision=None) -> int:
         for problem in problems:
             print(problem, file=sys.stderr)
         return 1
-    print(f"Distribution checks passed for {XPI.name}")
+    print(f"Distribution checks passed for {xpi.name}")
     return 0
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--macos-platform", choices=macos_native.TARGETS)
     parser.add_argument("--source-revision")
+    parser.add_argument("--candidate", type=pathlib.Path)
     args = parser.parse_args()
-    if bool(args.macos_platform) != bool(args.source_revision):
-        parser.error("provide both --macos-platform and --source-revision")
-    sys.exit(main(args.macos_platform, args.source_revision))
+    if args.candidate and not args.source_revision:
+        parser.error("--candidate requires --source-revision")
+    sys.exit(main(args.source_revision, args.candidate))
